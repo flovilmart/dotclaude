@@ -33,6 +33,7 @@ export const SCHEMA = {
   permission_mode: {type: string, choices: [auto acceptEdits default bypassPermissions]}
   model: {type: string}
   fast_model: {type: string}
+  verify_model: {type: string}
   max_parallel: {type: int}
   max_redispatch: {type: int}
   dispatcher_name: {type: string}

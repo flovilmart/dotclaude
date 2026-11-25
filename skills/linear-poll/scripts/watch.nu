@@ -113,8 +113,13 @@ def execute [cfg, key, a] {
       let out = (^nu $"($dir)/resume.nu" $a.ticket $a.msg | str trim)
       if ($out | str starts-with "running") {
         # "running <id> <name>": relay to the session's full name, which SendMessage needs
-        let name = ($out | parse "running {id} {name}" | get name.0? | default $a.ticket)
-        {lines: [$"send ($name): ($a.msg)"], cool: false}
+        let parsed = ($out | parse "running {id} {name}" | get 0? | default {id: "", name: $a.ticket})
+        if ($parsed.id | str starts-with "pi-") {
+          # a pi coordinator has no inbox: the human tells it in its own tab
+          {lines: [$"tell: ($a.ticket) news for its pi coordinator, tell it in its tab: ($a.msg)"], cool: false}
+        } else {
+          {lines: [$"send ($parsed.name): ($a.msg)"], cool: false}
+        }
       } else if ($out | str starts-with "resumed") {
         {lines: [$"info: restarted ($a.ticket) with: ($a.msg)"], cool: true}
       } else if $a.repo != null and $a.branch != null {
@@ -181,7 +186,7 @@ def check [cfg, key, dir: string] {
   let sample = ($issues | first 3 | get id)
   print $"Linear: comments query ok \((linear comments-for $key $sample | columns | length) issues\)"
   let dir_scripts = ($env.CURRENT_FILE | path dirname)
-  print $"claude agents: (^nu $"($dir_scripts)/sessions.nu" --json | from json | length) background sessions"
+  print $"coordinator sessions: (^nu $"($dir_scripts)/sessions.nu" --json | from json | length) \(claude and pi\)"
   print $"state dir: ($dir)"
 }
 

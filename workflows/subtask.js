@@ -16,7 +16,8 @@
 //   smoke         boolean: run the smoke test (coordinator resolves config smoke_test auto/always/never)
 //   maxRounds     fix rounds per gate before giving up (default 3)
 //   maxLines      changed lines (excluding tests and generated code) above which the slice must be split (default 800)
-//   fastModel     model for mechanical stages: verify, smoke, formatter-only fixes (default 'sonnet');
+//   fastModel     model for mechanical stages: smoke, formatter-only fixes (default 'sonnet');
+//   verifyModel   model for the verify stage, which only runs the repo's commands and reports (default 'haiku')
 //                 judgement stages (implement, review, review and check fixes, security) inherit the session model
 //   verifyScope   'affected' (default: packages changed since base; CI runs the full suite on the PR) | 'full'
 //
@@ -45,6 +46,7 @@ const a = args || {}
 const maxRounds = a.maxRounds || 3
 const maxLines = a.maxLines || 800
 const FAST = { model: a.fastModel || 'sonnet', effort: 'low' }
+const VERIFY_MODEL = { model: a.verifyModel || 'haiku', effort: 'low' }
 const fullVerify = a.verifyScope === 'full'
 const asText = (v) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
 
@@ -251,7 +253,7 @@ const reviewLoop = async (fixes, label) => {
 // Verify until green with no formatter changes; failures go back to the implementer.
 const verifyLoop = async (label, phase) => {
   for (let round = 0; ; round++) {
-    const verify = await agent(verifyBrief(), { agentType: 'verifier', schema: VERIFY, phase, label: `${label} r${round + 1}`, ...FAST })
+    const verify = await agent(verifyBrief(), { agentType: 'verifier', schema: VERIFY, phase, label: `${label} r${round + 1}`, ...VERIFY_MODEL })
     if (!verify) halt('FAILED', { reason: 'verifier returned nothing', stage: label })
     note('verify', verify.report)
     if (verify.result === 'NEEDS_BRIEF') halt('NEEDS_HUMAN', { reason: verify.report, stage: label })

@@ -118,7 +118,7 @@ Workflow({ scriptPath: "<home>/.claude/workflows/subtask.js",
            args: { ticket, branch, base: <previous subtask branch or default branch>, worktree,
                    slice: <slice details from the plan / sub-issue>, spec, profile, flag,
                    security: <security_review == always, or auto and slice.security>, smoke: <smoke_test == always, or auto and slice.smoke>,
-                   maxRounds: <max_fix_rounds>, maxLines: <max_slice_lines>, fastModel: <fast_model>, verifyScope: <verify_scope> } })
+                   maxRounds: <max_fix_rounds>, maxLines: <max_slice_lines>, fastModel: <fast_model>, verifyModel: <verify_model>, verifyScope: <verify_scope> } })
 ```
 It runs implementer → code-challenger (fix rounds) → verifier (fix rounds, size gate) → security-reviewer and smoke-tester in parallel (fix rounds) → code-challenger again on any fix made after the first review, every agent with a four-part brief, and returns one result:
 

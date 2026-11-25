@@ -4,6 +4,7 @@
 # Delivers <message> to the coordinator session of <ticket> (named "<ticket> · <title>"):
 #   - process alive  -> prints `running <id> <name>`; the caller must use SendMessage
 #                       (cross-session messaging) to the session <name> to reach it.
+#                       A pi coordinator (id `pi-<pid>`) cannot be messaged: tell it in its tab.
 #   - process exited -> restarts it with `claude --resume <sessionId> --bg <message>`
 #                       and prints `resumed <id>`.
 #   - no session     -> prints `none`; the caller should dispatch afresh.

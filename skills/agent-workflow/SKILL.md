@@ -95,6 +95,7 @@ Manual dispatch, ignoring cycle and state filters.
    nu ~/.claude/skills/linear-poll/scripts/dispatch.nu <repo-path> <ticket-id> <gitBranchName> --title <issue title> --dispatcher <dispatcher_name> --permission-mode <permission_mode> [--model <model>]
    ```
    and report the JSON it prints (`mode: bg` with the short session id, or `mode: tmux` with the trust-dialog note).
+   The coordinator runs in the harness you are in: `dispatch.nu` follows the caller (`--harness auto`, the default; `PI_CODING_AGENT` set → pi, else claude; `AW_HARNESS=claude|pi` or `--harness` overrides). Under pi there is no background mode: the coordinator is an interactive `pi` session in a new Rex tab (`mode: rex`) or tmux window (`mode: tmux`), started with `/skill:ticket-workflow`. `sessions.nu` finds both kinds (claude background sessions, and pi coordinators in the process list, `harness` column); `resume.nu` reports a live pi coordinator as `running pi-<pid> <name>` and cannot message it, so reach it by switching to its tab, or through Linear comments. Run the watcher with `AW_HARNESS=pi` when you work in pi, so it dispatches pi coordinators too.
 
 ---
 

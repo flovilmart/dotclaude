@@ -1,6 +1,12 @@
 #!/usr/bin/env nu
 # dispatch.nu <repo-path> <ticket-id> <branch> [--title <linear title>] [--dispatcher <session-name>]
 #             [--permission-mode auto] [--model <alias>] [--skill ticket-workflow]
+#             [--harness auto|claude|pi]
+#
+# --harness picks the agent CLI for the coordinator. `auto` (default; env AW_HARNESS
+# overrides) follows the caller: inside pi (PI_CODING_AGENT set) -> pi, else claude.
+# pi has no background mode: the coordinator runs as `pi` in a new Rex tab
+# (REX_SESSION) or a detached tmux window, mode = "rex" | "tmux".
 #
 # 1. Allocates a sibling worktree for <ticket-id> on <branch> and marks it as held
 #    by the ticket (ensure-worktree.nu --ticket).
@@ -17,6 +23,48 @@
 
 use names.nu session-name
 
+def resolve-harness [requested: string] {
+  let h = if $requested == "auto" { $env.AW_HARNESS? | default "auto" } else { $requested }
+  if $h == "auto" {
+    if "PI_CODING_AGENT" in $env { "pi" } else { "claude" }
+  } else if $h in ["claude" "pi"] {
+    $h
+  } else {
+    error make { msg: $"unknown harness '($h)' (auto, claude or pi)" }
+  }
+}
+
+# pi has no --bg: open an interactive pi session in a Rex tab or a tmux window.
+def dispatch-pi [wt: string, ticket: string, branch: string, name: string, skill: string, dispatcher: string, model: string] {
+  let agent_file = ($env.HOME | path join ".pi/agent/agents/ticket-coordinator.md")
+  let prompt = ($"/skill:($skill) ($ticket) ($dispatcher)" | str trim)
+  mut args = ["pi" "--name" $name "--append-system-prompt" $agent_file]
+  if $model != "" { $args = ($args | append ["--model" $model]) }
+  $args = ($args | append [$prompt])
+  let quoted = ($args | each {|a| $"'($a | str replace --all "'" "'\\''")'" } | str join " ")
+
+  let rex = ($env.REX_BIN_DIR? | default "" | path join "rex")
+  let mode = if ("REX_SESSION" in $env) and ($rex | path exists) {
+    ^$rex window new -s $env.REX_SESSION $ticket -- sh -c $"cd '($wt)' && ($quoted)" out+err> /dev/null
+    "rex"
+  } else if ("TMUX" in $env) {
+    ^tmux new-window -d -n $ticket -c $wt $"($quoted)"
+    "tmux"
+  } else {
+    error make { msg: "pi dispatch needs Rex (REX_SESSION) or tmux to host the coordinator session" }
+  }
+  print ({
+    ticket: $ticket
+    name: $name
+    worktree: $wt
+    branch: $branch
+    mode: $mode
+    session: ""
+    harness: "pi"
+    note: "pi coordinator runs in its own tab/window; it delegates through the background-agents extension (Agent run_in_background, Workflow), so it stays free between steps"
+  } | to json --raw)
+}
+
 def main [
   repo_path: string
   ticket: string
@@ -26,7 +74,9 @@ def main [
   --permission-mode: string = "auto"
   --model: string = ""
   --skill: string = "ticket-workflow"
+  --harness: string = "auto"
 ] {
+  let harness = (resolve-harness $harness)
   if "CLAUDECODE" in $env { hide-env CLAUDECODE }
   let skill_dir = ($env.CURRENT_FILE | path dirname)
   let wt = (^nu $"($skill_dir)/ensure-worktree.nu" $repo_path $branch --ticket $ticket | str trim)
@@ -34,8 +84,12 @@ def main [
     error make { msg: "ensure-worktree.nu returned no path" }
   }
 
-  let prompt = ($"/($skill) ($ticket) ($dispatcher)" | str trim)
   let name = (session-name $ticket $title)
+  if $harness == "pi" {
+    dispatch-pi $wt $ticket $branch $name $skill $dispatcher $model
+    return
+  }
+  let prompt = ($"/($skill) ($ticket) ($dispatcher)" | str trim)
   mut args = ["--name" $name "--agent" "ticket-coordinator" "--permission-mode" $permission_mode]
   if $model != "" { $args = ($args | append ["--model" $model]) }
 
