@@ -40,3 +40,6 @@ settings.automode.local.json
 # nushell `mktemp` without --tmpdir writes here
 tmp.*
 *.json.tmp.*
+# written by Claude Code itself: the rm stand-in on PATH, and removed skills
+/rm-guard/
+/skills/.trash/
