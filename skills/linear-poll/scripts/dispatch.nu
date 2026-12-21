@@ -25,6 +25,7 @@
 # that worktree go straight to the background.
 
 use names.nu session-name
+use quote.nu shell-quote
 
 def resolve-harness [requested: string] {
   let h = if $requested == "auto" { $env.AW_HARNESS? | default "auto" } else { $requested }
@@ -48,14 +49,14 @@ def dispatch-pi [wt: string, ticket: string, branch: string, name: string, skill
   mut args = ["pi" "--name" $name "--append-system-prompt" $agent_file]
   if $model != "" { $args = ($args | append ["--model" $model]) }
   $args = ($args | append [$prompt])
-  let quoted = ($args | each {|a| $"'($a | str replace --all "'" "'\\''")'" } | str join " ")
+  let quoted = ($args | each {|a| shell-quote $a } | str join " ")
 
   let rex = ($env.REX_BIN_DIR? | default "" | path join "rex")
   let mode = if ("REX_SESSION" in $env) and ($rex | path exists) {
-    ^$rex window new -s $env.REX_SESSION $ticket -- sh -c $"cd '($wt)' && ($quoted)" out+err> /dev/null
+    ^$rex window new -s $env.REX_SESSION $ticket -- sh -c $"cd (shell-quote $wt) && ($quoted)" out+err> /dev/null
     "rex"
   } else if ("TMUX" in $env) {
-    ^tmux new-window -d -n $ticket -c $wt $"($quoted)"
+    ^tmux new-window -d -n $ticket -c $wt $quoted
     "tmux"
   } else {
     error make { msg: "pi dispatch needs Rex (REX_SESSION) or tmux to host the coordinator session" }
@@ -130,8 +131,8 @@ def main [
   let err = ($stderr + $stdout)
   let untrusted = ($err | str lowercase | str contains "not trusted")
   if $untrusted and ("TMUX" in $env) {
-    let quoted = ($args | append [$prompt] | each {|a| $"'($a)'" } | str join " ")
-    ^tmux new-window -n $ticket -c $wt $"claude ($quoted)"
+    let quoted = (["claude"] | append $args | append [$prompt] | each {|a| shell-quote $a } | str join " ")
+    ^tmux new-window -n $ticket -c $wt $quoted
     print ({
       ticket: $ticket
       name: $name

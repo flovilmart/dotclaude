@@ -238,6 +238,56 @@ def main [] {
   ^nu $follow --reset --state-dir $wstate
   assert-eq (do $deliver) [] "--reset skips old history"
 
+  section "dispatch.nu quoting"
+  let dispatch = $"($skill_dir)/dispatch.nu"
+  let qbin = $"($tmp)/qbin"
+  let qdir = $"($tmp)/qrun"
+  mkdir $qbin $qdir
+  [
+    "#!/bin/sh"
+    'if [ "$1" = "--bg" ]; then echo "Workspace not trusted" >&2; exit 1; fi'
+    'for a in "$@"; do printf "%s\n" "$a"; done >> "$FAKE_ARGV"'
+  ] | str join "\n" | save $"($qbin)/claude"
+  [
+    "#!/bin/sh"
+    'for a in "$@"; do printf "%s\n" "$a"; done >> "$FAKE_ARGV"'
+  ] | str join "\n" | save $"($qbin)/pi"
+  [
+    "#!/bin/sh"
+    'for last in "$@"; do :; done'
+    'printf "%s\n" "$last" >> "$FAKE_TMUX"'
+  ] | str join "\n" | save $"($qbin)/tmux"
+  ^chmod +x $"($qbin)/claude" $"($qbin)/pi" $"($qbin)/tmux"
+  # short-title caps at 40 chars, so use relative paths and run sh -c inside $qdir
+  let evil = "x'; touch pwned1; $(touch pwned2); '"
+
+  let c_tmux = $"($tmp)/claude-tmux.log"
+  let c_argv = $"($tmp)/claude-argv.log"
+  let c_env = {PATH: ($env.PATH | prepend $qbin), TMUX: "1", AW_HARNESS: "claude", FAKE_TMUX: $c_tmux, FAKE_ARGV: $c_argv}
+  let c_res = (with-env $c_env { ^nu $dispatch $main DEMO-Q feat/demo-q --title $evil | from json })
+  assert-eq $c_res.mode "tmux" "untrusted claude falls back to tmux"
+  let c_cmd = (open --raw $c_tmux | lines | last)
+  let c_sh = (with-env $c_env { do { cd $qdir; ^sh -c $c_cmd } | complete })
+  assert-eq ($"($qdir)/pwned1" | path exists) false "claude tmux: single-quote breakout did not run"
+  assert-eq ($"($qdir)/pwned2" | path exists) false "claude tmux: command substitution did not run"
+  assert-eq $c_sh.exit_code 0 "claude tmux: sh -c exited cleanly"
+  assert-eq (open --raw $c_argv | lines | any {|l| $l | str contains $evil }) true "claude tmux: title arrived intact in argv"
+
+  let p_tmux = $"($tmp)/pi-tmux.log"
+  let p_argv = $"($tmp)/pi-argv.log"
+  let p_env = {PATH: ($env.PATH | prepend $qbin), TMUX: "1", AW_HARNESS: "pi", FAKE_TMUX: $p_tmux, FAKE_ARGV: $p_argv}
+  let p_res = (do {
+    if "REX_SESSION" in $env { hide-env REX_SESSION }
+    with-env $p_env { ^nu $dispatch $main DEMO-P feat/demo-p --title $evil | from json }
+  })
+  assert-eq $p_res.mode "tmux" "pi without Rex uses tmux"
+  let p_cmd = (open --raw $p_tmux | lines | last)
+  let p_sh = (with-env $p_env { do { cd $qdir; ^sh -c $p_cmd } | complete })
+  assert-eq ($"($qdir)/pwned1" | path exists) false "pi tmux: single-quote breakout did not run"
+  assert-eq ($"($qdir)/pwned2" | path exists) false "pi tmux: command substitution did not run"
+  assert-eq $p_sh.exit_code 0 "pi tmux: sh -c exited cleanly"
+  assert-eq (open --raw $p_argv | lines | any {|l| $l | str contains $evil }) true "pi tmux: title arrived intact in argv"
+
   ^rm -rf $tmp
 
   section "nu tests (@test files in nu/tests and skills/*/scripts/tests, run-tests.nu)"
