@@ -100,7 +100,16 @@
     "linear@claude-plugins-official": true,
     "vanta-mcp-plugin@claude-plugins-official": true,
     "posthog@claude-plugins-official": false,
-    "slack@anthropic-plugin-directory": true
+    "slack@anthropic-plugin-directory": true,
+    "dessn@dessn": true
+  },
+  "extraKnownMarketplaces": {
+    "dessn": {
+      "source": {
+        "source": "url",
+        "url": "https://mcp.dessn.ai/plugins/marketplace.json"
+      }
+    }
   },
   "effortLevel": "xhigh",
   "modelSettings": {
