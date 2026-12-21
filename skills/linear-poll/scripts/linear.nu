@@ -120,17 +120,22 @@ export def my-issues [auth: string, team_key: string] {
   gql $auth $q {team: $team_key} | get viewer.assignedIssues.nodes | each {|n| normalize-issue $n }
 }
 
-# {identifier: [{body createdAt editedAt}]} for the given issue ids (uuids); editedAt is null until an edit
+# {identifier: [{body createdAt editedAt author}]} for the given issue ids (uuids); editedAt and author can be null
 export def comments-for [auth: string, ids: list] {
   if ($ids | is-empty) { return {} }
   let q = '
     query($ids: [ID!]) {
       issues(first: 50, filter: { id: { in: $ids } }) {
-        nodes { identifier comments(first: 100) { nodes { body createdAt editedAt } } }
+        nodes { identifier comments(first: 100) { nodes { body createdAt editedAt user { id name email } } } }
       }
     }'
   gql $auth $q {ids: $ids} | get issues.nodes
-  | reduce --fold {} {|n, acc| $acc | upsert $n.identifier $n.comments.nodes }
+  | reduce --fold {} {|n, acc|
+      let cs = ($n.comments.nodes | each {|c|
+        {body: $c.body, createdAt: $c.createdAt, editedAt: ($c.editedAt? | default null), author: ($c.user? | default null)}
+      })
+      $acc | upsert $n.identifier $cs
+    }
 }
 
 export def comment [auth: string, issue_id: string, body: string] {
@@ -154,5 +159,5 @@ export def add-label [auth: string, issue_id: string, team_key: string, name: st
 }
 
 export def whoami [auth: string] {
-  gql $auth 'query { viewer { name email } }' {} | get viewer
+  gql $auth 'query { viewer { id name email } }' {} | get viewer
 }

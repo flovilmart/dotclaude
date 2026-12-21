@@ -15,6 +15,15 @@ it dispatches, restarts stopped coordinators, and redispatches or stalls dead on
 when the model or the human is needed. This skill handles those lines. Keep each one to a short action.
 Don't re-check Linear, sessions or PRs yourself: the watcher already did.
 
+## Reconcile loop
+
+Each cycle compares desired state (Linear assigned issues, labels, your own marker comments, and answers
+from you or `answer_authors`; GitHub open and merged PRs per ticket branch) against actual state
+(sessions, worktrees, state files). Actions are at-least-once (memo patches save only after success;
+redispatch counts save before dispatch) and idempotent (dispatch skips tickets with a live coordinator;
+merged PRs are matched by state, not a time window). Atomic locks guard worktree allocation, dispatch
+and the watcher; `events.log` and `watch.log` rotate by size under a `<gen> <byte offset>` cursor.
+
 ## Where the lines come from
 
 - **Monitor mode** (config `watch: monitor`, the default): `/agent-workflow start` runs watch.nu on its

@@ -282,6 +282,12 @@ def main [
   mkdir $dir
   let key = if $fixtures != null { "" } else { linear auth $cfg }
   if $check { check $cfg $key $dir; return }
+  let viewer = if $fixtures != null {
+    open $fixtures | get --optional viewer | default {id: "me"}
+  } else {
+    linear whoami $key
+  }
+  let cfg = ($cfg | upsert viewer $viewer)
 
   let run_loop = {||
     if not $dry_run { $nu.pid | into string | save --force $"($dir)/watch.pid" }

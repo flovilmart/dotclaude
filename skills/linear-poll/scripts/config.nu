@@ -45,6 +45,7 @@ export const SCHEMA = {
   poll_cron: {type: string}
   pre_spec_next_cycle: {type: bool}
   plan_approval: {type: string, choices: [human auto]}
+  answer_authors: {type: list}
   reviewers: {type: list}
   auto_merge: {type: bool}
   slice_target_lines: {type: int}

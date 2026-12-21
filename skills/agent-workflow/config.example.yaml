@@ -57,6 +57,7 @@ pre_spec_next_cycle: false   # also run the spec gate (questions only, no worktr
 # coworker approves the PR. You validate by marking the PR Ready for review (GitHub doesn't let
 # you approve a PR the agent opened under your account).
 plan_approval: human         # human (you approve a multi-slice plan before any code; a ticket that fits one slice goes straight to a draft PR) | auto (implementation starts at once)
+answer_authors: []           # extra Linear users (id, email or name, case-insensitive) whose comments count as answers besides you
 reviewers: []                # coworker GitHub logins requested once you validate, when CODEOWNERS names nobody, e.g. [alice, bob]
 
 # ── Pull requests ───────────────────────────────────────────────────────────

@@ -234,7 +234,7 @@ def main [] {
   assert-eq ($fail_merged.exit_code != 0) true "pr-sweep exits non-zero when --state merged fails"
 
   section "watch.nu (fake claude, fixtures)"
-  let q = {body: "🤖 agent-workflow · DEMO-6 · Plan for approval\n...", createdAt: "2026-10-02T00:00:00.000Z"}
+  let q = {body: "🤖 agent-workflow · DEMO-6 · Plan for approval\n...", createdAt: "2026-10-02T00:00:00.000Z", author: {id: "me"}}
   let waiting = (issue DEMO-6 {state: "In Progress", labels: [needs-plan-approval]})
   let bin = $"($tmp)/bin"
   mkdir $bin
@@ -254,7 +254,7 @@ def main [] {
   | update repos [{match: "default", repo: $main}] | to yaml | save $wcfg
   {
     issues: [(issue DEMO-1) $waiting]
-    comments: {"DEMO-6": [$q {body: "approve", createdAt: "2026-10-02T01:00:00.000Z"}]}
+    comments: {"DEMO-6": [$q {body: "approve", createdAt: "2026-10-02T01:00:00.000Z", author: {id: "me"}}]}
     sessions: [{name: "DEMO-6", pid: 66, state: "idle"}]
     prs: [(pr 7 DEMO-6 {draft: true})]
   } | to json | save $"($tmp)/fixtures.json"
@@ -305,7 +305,7 @@ def main [] {
   let fix_wake = $"($tmp)/fix-fail-wake.json"
   {
     issues: [$waiting]
-    comments: {"DEMO-6": [$q {body: "approve", createdAt: "2026-10-02T01:00:00.000Z"}]}
+    comments: {"DEMO-6": [$q {body: "approve", createdAt: "2026-10-02T01:00:00.000Z", author: {id: "me"}}]}
     sessions: [{name: "DEMO-6", pid: null, state: "done"}]
     prs: []
   } | to json | save $fix_wake
@@ -370,6 +370,27 @@ def main [] {
   let prs_out2 = (do $run_prs)
   assert-eq ($prs_out2 | any {|l| ($l starts-with "send DEMO-6:") and ($l | str contains "merged") }) true "next run without prs_fail emits the merged wake"
   assert-eq ("lastPrSweep" in (open $"($ws_prs)/watch-state.json" | columns)) false "saved state has no lastPrSweep"
+
+  # reply from a stranger gives no send line; the same reply from the viewer delivers send DEMO-6: ...
+  let fix_auth = $"($tmp)/fix-author.json"
+  let ws_auth = $"($tmp)/wstate-author"
+  let run_auth = {|| with-env {PATH: ($env.PATH | prepend $bin), FAKE_AGENTS: $agents, AW_HARNESS: "claude", AW_LOCK_DIR: $wlocks} {
+    ^nu $watch --once --config $wcfg --fixtures $fix_auth --state-dir $ws_auth | lines
+  } }
+  {
+    issues: [$waiting]
+    comments: {"DEMO-6": [$q {body: "approve", createdAt: "2026-10-02T01:00:00.000Z", author: {id: "stranger"}}]}
+    sessions: [{name: "DEMO-6", pid: 66, state: "idle"}]
+    prs: []
+  } | to json | save $fix_auth
+  assert-eq ((do $run_auth) | any {|l| $l starts-with "send " }) false "stranger approve reply emits no send line"
+  {
+    issues: [$waiting]
+    comments: {"DEMO-6": [$q {body: "approve", createdAt: "2026-10-02T01:00:00.000Z", author: {id: "me"}}]}
+    sessions: [{name: "DEMO-6", pid: 66, state: "idle"}]
+    prs: []
+  } | to json | save --force $fix_auth
+  assert-eq (do $run_auth) ["send DEMO-6: Reply on the plan for DEMO-6: approve or revise, and continue /ticket-workflow"] "viewer approve reply emits send DEMO-6"
 
   section "follow.nu"
   let follow = $"($skill_dir)/follow.nu"

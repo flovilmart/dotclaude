@@ -147,3 +147,12 @@ def "the lane must be lean or full" [] {
   let msg = (try { load-config (yaml-config "team_key: X\nlane: fast\nrepos:\n  - match: default\n    repo: ~/a\n"); "loaded" } catch {|e| $e.msg })
   assert ($msg | str contains "`lane` must be one of lean, full")
 }
+
+@test
+def "answer_authors loads as a list and defaults to empty" [] {
+  assert equal ((example).answer_authors? | default []) []
+  let omitted = (load-config (yaml-config "team_key: X\nrepos:\n  - match: default\n    repo: ~/a\n"))
+  assert equal ($omitted.answer_authors? | default []) []
+  let set = (load-config (yaml-config "team_key: X\nanswer_authors:\n  - alice@example.com\n  - Bob\nrepos:\n  - match: default\n    repo: ~/a\n"))
+  assert equal $set.answer_authors ["alice@example.com" "Bob"]
+}

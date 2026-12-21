@@ -5,7 +5,8 @@ use ../config.nu *
 use ../rules.nu *
 
 const HERE = path self .
-def cfg [] { load-config ($HERE | path join ../../../agent-workflow/config.example.yaml) }
+def me [] { {id: "me", name: "Owner", email: "me@example.com"} }
+def cfg [] { load-config ($HERE | path join ../../../agent-workflow/config.example.yaml) | upsert viewer (me) }
 def now [] { "2026-10-17T12:00:00Z" | into datetime }
 
 # An issue as linear.nu returns it, with overrides
@@ -32,9 +33,9 @@ def applied [memo: record, res: record] {
   apply-memo $after $res.settled
 }
 
-def plan-question [] { {body: "🤖 agent-workflow · DEMO-6 · Plan for approval\n...", createdAt: "2026-10-02T00:00:00.000Z"} }
+def plan-question [] { {body: "🤖 agent-workflow · DEMO-6 · Plan for approval\n...", createdAt: "2026-10-02T00:00:00.000Z", author: (me)} }
 def waiting-plan [comments: list] { issue DEMO-6 {state: "In Progress", labels: [needs-plan-approval], comments: $comments} }
-def approve [] { {body: "approve", createdAt: "2026-10-02T01:00:00.000Z"} }
+def approve [] { {body: "approve", createdAt: "2026-10-02T01:00:00.000Z", author: (me)} }
 
 @test
 def "new tickets go by priority within capacity and none-priority last" [] {
@@ -107,21 +108,21 @@ def "an answered plan wakes its coordinator once" [] {
 
 @test
 def "a plan revised in place waits for a reply newer than the edit" [] {
-  let feedback = {body: "merge s2 and s3", createdAt: "2026-10-02T01:00:00.000Z"}
+  let feedback = {body: "merge s2 and s3", createdAt: "2026-10-02T01:00:00.000Z", author: (me)}
   let first = (reconcile (cfg) (now) [(waiting-plan [(plan-question) $feedback])] (live DEMO-6) [] {})
   assert equal (types $first.actions) ["wake DEMO-6"]
   let m1 = (applied {} $first)
   let revised = ((plan-question) | insert editedAt "2026-10-02T02:00:00.000Z")
   let quiet = (reconcile (cfg) (now) [(waiting-plan [$revised $feedback])] (live DEMO-6) [] $m1)
   assert equal $quiet.actions []
-  let reply = {body: "approve", createdAt: "2026-10-02T03:00:00.000Z"}
+  let reply = {body: "approve", createdAt: "2026-10-02T03:00:00.000Z", author: (me)}
   let second = (reconcile (cfg) (now) [(waiting-plan [$revised $feedback $reply])] (live DEMO-6) [] (applied $m1 $quiet))
   assert equal (types $second.actions) ["wake DEMO-6"]
 }
 
 @test
 def "a spec section edited after the questions counts as an answer" [] {
-  let q = {body: "🤖 agent-workflow · DEMO-8 · Clarifications needed\n1. ?", createdAt: "2026-10-02T00:00:00.000Z"}
+  let q = {body: "🤖 agent-workflow · DEMO-8 · Clarifications needed\n1. ?", createdAt: "2026-10-02T00:00:00.000Z", author: (me)}
   let edited = (issue DEMO-8 {state: "In Progress", labels: [needs-spec], hasSpec: true, updatedAt: "2026-10-03T00:00:00.000Z", comments: [$q]})
   assert equal (reconcile (cfg) (now) [$edited] (live DEMO-8) [] {} | get actions | types $in) ["wake DEMO-8"]
 }
@@ -154,7 +155,7 @@ def "PR events wait unseen while the ticket cools down" [] {
 
 @test
 def "a dead coordinator is redispatched by Linear comment count then stalls" [] {
-  let gone = {|n| issue DEMO-10 {state: "In Progress", comments: (1..$n | each {|i| {body: $"🤖 agent-workflow · DEMO-10 · redispatched \(($i)/3\)", createdAt: "2026-10-02T00:00:00.000Z"} })} }
+  let gone = {|n| issue DEMO-10 {state: "In Progress", comments: (1..$n | each {|i| {body: $"🤖 agent-workflow · DEMO-10 · redispatched \(($i)/3\)", createdAt: "2026-10-02T00:00:00.000Z", author: (me)} })} }
   assert equal (reconcile (cfg) (now) [(do $gone 1)] [] [] {} | get actions.0 | select type n) {type: redispatch, n: 2}
   assert equal (reconcile (cfg) (now) [(do $gone 3)] [] [] {} | get actions.0.type) "stall"
 }
@@ -303,4 +304,37 @@ def "a merged PR already recorded in memo yields no second wake" [] {
   assert equal (types $first.actions) ["wake DEMO-6"]
   let second = (reconcile (cfg) (now) [$sub] (live DEMO-6) [$merged] (applied {} $first))
   assert equal $second.actions []
+}
+
+@test
+def "answers wake only when authored by the viewer or an allowed answer author" [] {
+  let stranger = {body: "approve", createdAt: "2026-10-02T01:00:00.000Z", author: {id: "u-other", name: "Other", email: "other@example.com"}}
+  assert equal (reconcile (cfg) (now) [(waiting-plan [(plan-question) $stranger])] (live DEMO-6) [] {} | get actions) []
+  assert equal (reconcile (cfg) (now) [(waiting-plan [(plan-question) (approve)])] (live DEMO-6) [] {} | get actions | types $in) ["wake DEMO-6"]
+  let acfg = ((cfg) | upsert answer_authors ["Alice@Example.com"])
+  let alice = {body: "approve", createdAt: "2026-10-02T01:00:00.000Z", author: {id: "u-alice", name: "Alice", email: "alice@example.com"}}
+  assert equal (reconcile $acfg (now) [(waiting-plan [(plan-question) $alice])] (live DEMO-6) [] {} | get actions | types $in) ["wake DEMO-6"]
+}
+
+@test
+def "a marker comment written by a stranger is ignored for questions redispatches and the early spec gate" [] {
+  let other = {id: "u-other", name: "Other", email: "other@example.com"}
+  let fake_q = ((plan-question) | upsert author $other)
+  assert equal (reconcile (cfg) (now) [(waiting-plan [$fake_q (approve)])] (live DEMO-6) [] {} | get actions) []
+  let fake_rd = {body: "🤖 agent-workflow · DEMO-10 · redispatched (1/3)", createdAt: "2026-10-02T00:00:00.000Z", author: $other}
+  let gone = (issue DEMO-10 {state: "In Progress", comments: [$fake_rd $fake_rd $fake_rd]})
+  assert equal (reconcile (cfg) (now) [$gone] [] [] {} | get actions.0 | select type n) {type: redispatch, n: 1}
+  let gcfg = ((cfg) | upsert pre_spec_next_cycle true)
+  let fake_gate = {body: "🤖 agent-workflow · DEMO-11 · Clarifications needed\n1. ?", createdAt: "2026-10-02T00:00:00.000Z", author: $other}
+  let next = (issue DEMO-11 {cycle: {isActive: false, isNext: true}, comments: [$fake_gate]})
+  assert equal (reconcile $gcfg (now) [$next] [] [] {} | get actions | types $in) ["spec-gate DEMO-11"]
+}
+
+@test
+def "comments with no author information are ignored" [] {
+  let anon_reply = {body: "approve", createdAt: "2026-10-02T01:00:00.000Z"}
+  let null_reply = {body: "approve", createdAt: "2026-10-02T01:00:00.000Z", author: null}
+  assert equal (reconcile (cfg) (now) [(waiting-plan [(plan-question) $anon_reply $null_reply])] (live DEMO-6) [] {} | get actions) []
+  let anon_q = {body: "🤖 agent-workflow · DEMO-6 · Plan for approval\n...", createdAt: "2026-10-02T00:00:00.000Z", author: null}
+  assert equal (reconcile (cfg) (now) [(waiting-plan [$anon_q (approve)])] (live DEMO-6) [] {} | get actions) []
 }

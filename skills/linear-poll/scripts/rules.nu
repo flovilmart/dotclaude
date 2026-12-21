@@ -5,11 +5,11 @@
 # selftest.nu feeds it fixtures.
 #
 # Inputs
-#   cfg       config record (config.nu)
+#   cfg       config record (config.nu), with `viewer: {id name? email?}` set by watch.nu
 #   now       datetime of this cycle
 #   issues    DESIRED state (Linear) — my open issues: {id identifier title branchName priority createdAt
 #             updatedAt state labels project parent cycle: {isActive isNext} | null hasSpec
-#             comments: [{body createdAt editedAt?}] | null}   comments only for comment-targets
+#             comments: [{body createdAt editedAt? author?}] | null}   comments only for comment-targets
 #   sessions  ACTUAL state — rows from sessions.nu: {name pid state ...}; a session belongs to the ticket its name starts with
 #   prs       DESIRED state (GitHub) — rows from pr-sweep.nu, or null when not swept / sweep failed
 #   memo      what earlier cycles already did:
@@ -42,6 +42,25 @@ def comments-of [issue] { $issue.comments? | default [] | sort-by {|c| ts $c.cre
 # The coordinator edits its plan comment for each revision: a round starts at the last edit
 def posted-at [comment] { $comment.editedAt? | default $comment.createdAt }
 def repo-of [cfg, issue] { resolve-repo $cfg.repos $issue.project? ($issue.labels? | default []) }
+
+# True only for a marker comment authored by the viewer (fails closed without author/viewer id).
+def own? [cfg, c] {
+  let vid = ($cfg.viewer?.id? | default "")
+  let aid = ($c.author?.id? | default "")
+  ($c.body | str starts-with $cfg.comment_marker) and $vid != "" and $aid == $vid
+}
+
+# True when the comment's author is the viewer or matches an answer_authors entry (fails closed).
+def allowed? [cfg, c] {
+  let a = ($c.author? | default null)
+  if $a == null { return false }
+  let vid = ($cfg.viewer?.id? | default "")
+  if $vid != "" and ($a.id? | default "") == $vid { return true }
+  let extra = ($cfg.answer_authors? | default [] | each {|x| $x | into string | str trim | str lowercase } | where {|x| $x != "" })
+  if ($extra | is-empty) { return false }
+  let keys = ([$a.id? $a.email? $a.name?] | where {|v| $v != null and $v != "" } | each {|v| $v | into string | str trim | str lowercase })
+  $keys | any {|k| $k in $extra }
+}
 
 def waits [cfg] {
   [
@@ -181,10 +200,10 @@ export def reconcile [cfg, now: datetime, issues: list, sessions: list, prs, mem
       let w = (waits $cfg | where {|w| has-label $i $w.label } | get 0?)
       if $w == null or $i.comments? == null or $i.identifier in $cooling { return [] }
       let cs = (comments-of $i)
-      let q = ($cs | where {|c| ($c.body | str starts-with $marker) and ($c.body | str contains $w.question) } | last 1 | get 0?)
+      let q = ($cs | where {|c| (own? $cfg $c) and ($c.body | str contains $w.question) } | last 1 | get 0?)
       if $q == null { return [] }
       let round = (posted-at $q)
-      let replied = ($cs | any {|c| (ts $c.createdAt) > (ts $round) and not ($c.body | str starts-with $marker) })
+      let replied = ($cs | any {|c| (ts $c.createdAt) > (ts $round) and (allowed? $cfg $c) and not ($c.body | str starts-with $marker) })
       let spec_edited = ($w.spec and $i.hasSpec and (ts $i.updatedAt) > (ts $round))
       let already = (($memo.nudged | get --optional $i.identifier) == $round)
       if not ($replied or $spec_edited) or $already { return [] }
@@ -249,7 +268,7 @@ export def reconcile [cfg, now: datetime, issues: list, sessions: list, prs, mem
     $issues
     | where {|i| (stale-candidate $cfg $i $sessions) and $i.comments? != null and $i.identifier not-in $cooling }
     | each {|i|
-        let n_comments = (comments-of $i | where {|c| $c.body | str starts-with $"($marker) · ($i.identifier) · redispatched" } | length)
+        let n_comments = (comments-of $i | where {|c| (own? $cfg $c) and ($c.body | str starts-with $"($marker) · ($i.identifier) · redispatched") } | length)
         let n_local = ($memo.redispatch | get --optional $i.identifier | default 0)
         let n = ([$n_comments $n_local] | math max)
         if $n < $max {
@@ -268,7 +287,7 @@ export def reconcile [cfg, now: datetime, issues: list, sessions: list, prs, mem
   let gate = (
     $issues
     | where {|i| (gate-candidate $cfg $i $memo) and $i.comments? != null }
-    | where {|i| not (comments-of $i | any {|c| $c.body | str starts-with $"($marker) · ($i.identifier) · Clarifications needed" }) }
+    | where {|i| not (comments-of $i | any {|c| (own? $cfg $c) and ($c.body | str starts-with $"($marker) · ($i.identifier) · Clarifications needed") }) }
     | first 2
   )
   let gate_actions = ($gate | each {|i|

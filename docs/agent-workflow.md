@@ -52,8 +52,9 @@ at any time and talk to it; it answers from its state file and resumes.
 | `skills/agent-workflow/` | Control plane in the main session: `start`, `status`, `stop`, `dispatch <id>`, `clarify <id>`. Holds `config.example.yaml` (every key, commented); your copy is `config.local.yaml` (gitignored), validated by `skills/linear-poll/scripts/config.nu check`; `config.nu migrate` converts an old `config.local.md`. |
 | `skills/linear-poll/` | Handles the watcher's events in the dispatcher: relay to a coordinator, early spec gate, tell you. |
 | `skills/linear-poll/scripts/watch.nu` | The poll, in nushell: Linear (GraphQL, key via `op read`), sessions and PRs every minute in working hours; acts through `dispatch.nu` / `resume.nu`; writes `send` / `spec-gate` / `tell` / `info` lines to stdout and `events.log`, and `waiting.json` (what each ticket waits on, `rules.nu ticket-waits`). Runs on its own in a tmux window (default) or once per cron tick (`--once`). `--check` tests the key and queries; `--dry-run` shows what it would do. |
-| `skills/linear-poll/scripts/follow.nu` | Under the Monitor tool: delivers each new line of `events.log` to the dispatcher exactly once (a cursor survives re-arms), and says when the watcher has stopped. |
+| `skills/linear-poll/scripts/follow.nu` | Under the Monitor tool: delivers each new line of `events.log` to the dispatcher exactly once (a `<gen> <byte offset>` cursor survives re-arms and log rotation), and says when the watcher has stopped. |
 | `skills/linear-poll/scripts/rules.nu`, `config.nu`, `linear.nu` | The poll's rules as pure functions (tested), the config reader, the Linear GraphQL calls and auth. |
+| `skills/linear-poll/scripts/events.nu`, `lock.nu`, `quote.nu` | Bounded rotating logs and byte-offset cursor reads (`events.log`, `watch.log`), atomic `mkdir` locks with stale-owner recovery (worktree allocation, dispatch, watcher), and POSIX single-quote escaping for shell/tmux commands. |
 | `nu/shell/linear.nu` | The `linear` shell command (autoloaded): `login` checks a personal API key you paste and stores it in 1Password at `linear_api_key_ref` (an API Credential item, created or updated with `op item`); `status` says whether the key can be read, never printing it; `me`, `issues`. |
 | `nu/shell/inbox.nu`, `skills/inbox` | The `inbox` shell command (autoloaded) and `/inbox`: running sessions with what each waits on — **needs input** (a question: Linear clarifications, a `blocked` slice, a permission prompt), **needs plan validation**, **draft ready**, **waiting review** (a coworker's turn) — from the watcher's `waiting.json` and the state files. `inbox open` opens those waiting on you (`--all`: also waiting review) in one tmux window `inbox`, a tiled pane each labelled `<name> · <waiting>` (`--windows`: a window each); never twice; outside tmux it attaches them one after another. |
 | `skills/control-center` | A mod (auto-loaded from the skills folder): `/control` opens a live **Agents** pane in the session (the dispatcher's), refreshed every 15 s from `inbox board`: every running background agent grouped needs input → needs plan validation → draft ready → working → waiting review → done, with age, detail and PR links. Pressing an agent brings it up in tmux (`inbox attach`), `o` opens everything on you (`inbox open`), `r` refreshes; the status line keeps `agents: 2 input · 1 plan · 3 draft`, and a toast says when an agent starts waiting on you. `claude plugin test skills/control-center` runs its tests. Claude's own `claude agents` view can't carry custom labels (fixed columns, no status API), hence this pane. |
@@ -119,6 +120,14 @@ assumptions in the spec, and continues.
 
 ## Closing the loop
 
+- **Reconcile loop.** Each watcher cycle derives the desired state (Linear: assigned issues, labels,
+  marker comments authored by you, and replies from you or `answer_authors`; GitHub: open and merged
+  PRs per ticket branch) and compares it with the actual state (coordinator sessions, worktrees, state
+  files). Actions are at-least-once — a memo patch is saved only after its action succeeds, while a
+  redispatch count is saved before dispatching — and idempotent: `dispatch.nu` is a no-op when the
+  ticket already has a live coordinator, and merged PRs are matched by state rather than a time window.
+  Atomic `mkdir` locks cover worktree allocation, dispatch and the watcher itself, and `events.log` /
+  `watch.log` rotate by size.
 - **PR events.** Every other watcher cycle (about every 2 minutes) runs `pr-sweep.nu` per repo and sends each
   coordinator one message with what newly changed on its PRs (each condition is reported once): CI failing, changes requested, new comments, approved and green, merged. The
   coordinator fixes CI from the failing job's log, applies review threads and replies on each, re-requests
