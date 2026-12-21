@@ -124,7 +124,11 @@ assumptions in the spec, and continues.
   coordinator fixes CI from the failing job's log, applies review threads and replies on each, re-requests
   the reviewer, and after a merge syncs the stack and moves the Linear sub-issue to Done. When every
   sub-issue is merged the ticket goes to Done.
-- **Human review stays, in two steps.** The coordinator never marks a PR ready and never approves one. You
+- **Human review stays, in two steps.** The coordinator never marks a PR ready and never approves one. The settings
+  deny `gh pr ready`, `gh pr review --approve`, `gh pr merge --admin`, a plain force push and every write
+  through `gh api`; `skills/stack-pr/scripts/to-draft.nu` is the only way an agent changes the ready state
+  (to draft). `nu/tests/gates.nu` tests the rules. A deny rule matches the text of a command: it does not
+  stop `nu -c` or a script file, so keep branch protection on the server. You
   validate each draft (mark it ready); then the coworker from CODEOWNERS or config `reviewers` is requested.
   With `auto_merge: true` the coordinator enables GitHub auto-merge on a validated, approved, green PR
   (bottom of the stack first); GitHub merges only once branch
