@@ -14,37 +14,43 @@
 //   flag          feature flag name or null
 //   security      boolean: run the security gate (config security_review)
 //   smoke         boolean: run the smoke test (coordinator resolves config smoke_test auto/always/never)
-//   maxRounds     fix rounds per gate before giving up (default 3)
-//   maxLines      changed lines (excluding tests and generated code) above which the slice must be split (default 800)
+//   maxRounds     fix rounds per gate before giving up (default 1: only blocking findings cause a round)
+//   targetLines   target size in changed source lines (excluding tests and generated code, default 800).
+//                 A target, never a stop: an overshoot goes to the owner's packet as a deviation.
+//                 maxLines is the old name and still works.
 //   fastModel     model for mechanical stages: smoke, formatter-only fixes (default 'sonnet');
 //   verifyModel   model for the verify stage, which only runs the repo's commands and reports (default 'haiku')
 //                 judgement stages (implement, review, review and check fixes, security) inherit the session model
 //   verifyScope   'affected' (default: packages changed since base; CI runs the full suite on the PR) | 'full'
 //
+// This is the full pipeline lane. The lean lane (skills/conduct) does not use it.
 // Every commit that reaches READY has been through an approving code review:
 // fixes made for the verifier or the gates are reviewed again at the end.
+// Only BLOCKING findings start a fix round; SHOULD and NIT findings are carried to the packet.
 //
 // Returns one structured result; the coordinator ships the PR, updates Linear
 // and decides what to do with status != READY. Linear is never touched here.
 // The READY result carries what the owner's validation note needs:
-// coverage, smokeCriteria, uncertain, deviations, carried, changedLines.
+// coverage, smokeCriteria, uncertain, deviations, carried, changedLines, targetLines.
 
 export const meta = {
   name: 'subtask',
   description: 'Implement, review, verify and gate one subtask on its branch',
   whenToUse: 'From /ticket-workflow for each Linear sub-issue; not for direct use',
   phases: [
-    { title: 'Implement', detail: 'implementer, test first' },
+    { title: 'Implement', detail: 'implementer, one commit, proportional tests' },
     { title: 'Review', detail: 'code-challenger with bounded fix rounds' },
-    { title: 'Verify', detail: 'verifier with bounded fix rounds, slice size gate' },
+    { title: 'Verify', detail: 'verifier with bounded fix rounds, size measured' },
     { title: 'Gates', detail: 'security-reviewer and smoke-tester in parallel' },
     { title: 'Final review', detail: 'code-challenger on fixes made after the first review' },
   ],
 }
 
-const a = args || {}
-const maxRounds = a.maxRounds || 3
-const maxLines = a.maxLines || 800
+const a = typeof args === 'string' ? JSON.parse(args) : (args || {})
+const maxRounds = a.maxRounds || 1
+// fixes made after the first review need their own review: allow one more pass than fix rounds
+const finalPasses = Math.max(maxRounds, 2)
+const targetLines = a.targetLines || a.maxLines || 800
 const FAST = { model: a.fastModel || 'sonnet', effort: 'low' }
 const VERIFY_MODEL = { model: a.verifyModel || 'haiku', effort: 'low' }
 const fullVerify = a.verifyScope === 'full'
@@ -143,9 +149,10 @@ ${asText(a.profile)}
 ${asText(a.slice)}`
 
 const guardrails = (extra) => `
-GUARDRAILS: the Guardrails of the spec and of the slice; the repository's AGENTS.md / CLAUDE.md; stay on branch ${a.branch}; touch only this slice's area; ${a.flag ? `new behaviour stays behind flag ${a.flag}, default off` : 'no flag: keep every change additive and backward compatible'}; never weaken or skip a check; stop and ask (status BLOCKED with a precise question) when a decision would change a public API, the data model or user-visible behaviour.${extra ? ' ' + extra : ''}`
+GUARDRAILS: the Guardrails of the spec and of the slice; the repository's AGENTS.md / CLAUDE.md; stay on branch ${a.branch}; touch only this slice's area; ${a.flag ? `new behaviour stays behind flag ${a.flag}, default off` : 'no flag: do not add a flag, a shadow mode or a compatibility layer unless the slice says so'}; never weaken or skip a check; never run a whole-repo test suite; stop and ask (status BLOCKED with a precise question) when a decision would change a public API, the data model or user-visible behaviour.${extra ? ' ' + extra : ''}`
 
-const implementBrief = () => `TASK: implement this slice on branch ${a.branch} using red → green → refactor, committing after each green state.
+const implementBrief = () => `TASK: implement this slice on branch ${a.branch} as ONE commit (more only if the slice asks), with proportional tests: one per behaviour and per acceptance criterion, about as many test lines as source lines, no matrices, no docs-only commit.
+TARGET SIZE: about ${targetLines} source lines at most for the slice, fewer if it needs fewer. A target, not a limit: if the real change is larger, finish it and report the real numbers.
 GOAL: ${a.slice && a.slice.goal ? a.slice.goal : 'the part of the spec this slice covers (see Slice and Spec in CONTEXT)'}
 ${guardrails()}
 DONE WHEN: the slice's "done when" holds, the scoped fast checks pass, the tree is clean, and you return the SLICE REPORT as structured output (status DONE | BLOCKED | PARTIAL), listing under "uncertain" every decision a human should double-check.
@@ -164,15 +171,15 @@ ${context()}`
 const reviewBrief = (fixes) => `TASK: adversarially review ${fixes
   ? `only the commits added to ${a.branch} after the last approved review: ${fixes.join('; ')} (git show each one; read git diff ${a.base}...HEAD for context only)`
   : `the diff of ${a.branch} against ${a.base} (git diff ${a.base}...HEAD) for exactly this slice`}.
-GOAL: only correct, tested, in-scope, reversible code reaches the PR.
-GUARDRAILS: read-only (you may run scoped tests); judge against the spec, the slice and the repo's AGENTS.md, not personal taste; a finding needs evidence (path:line or a scenario).
+GOAL: only correct, tested, in-scope code reaches the PR.
+GUARDRAILS: read-only (you may run scoped tests); judge against the spec, the slice and the repo's AGENTS.md, not personal taste; a finding needs evidence (path:line or a scenario); only BLOCKING findings cause work (wrong behaviour, security or data problem, acceptance criterion with no test); at most 3 SHOULD findings and never about test mechanics; size is never a finding; APPROVE when nothing is blocking.
 DONE WHEN: you return the CODE REVIEW as structured output (verdict APPROVE | REQUEST_CHANGES with blocking / should / nits, and coverage: for each acceptance criterion of the slice, the test that proves it as path:line, or "none").
 ${context()}`
 
 const verifyBrief = () => `TASK: run the repository's quality gates on branch ${a.branch} as the repo profile and CI define them, ${fullVerify
   ? 'the full suite'
-  : `scoped to the packages affected since ${a.base} (the profile's "Affected checks"; CI runs the full suite on the PR)`}, and measure the slice size.
-GOAL: the PR is green on CI the first time, and small enough for a human to review.
+  : `scoped to the packages affected since ${a.base}: if git diff --name-only ${a.base}...HEAD touches only tests, docs or infra, run the format check, lint and typecheck for those packages and only the changed test files, not dependent packages; otherwise the profile's "Affected checks" (CI runs the full suite on the PR)`}, and measure the slice size.
+GOAL: the PR is green on CI the first time. The size is measured for information.
 GUARDRAILS: never edit source; you may run the formatter in write mode and report changed files; re-run a failing test once to detect flakiness; leave the tree as you found it apart from formatter output.
 DONE WHEN: you return the VERIFICATION as structured output (PASS | FAIL with verbatim failures, and changedLines from git diff --numstat ${a.base}...HEAD excluding tests, lockfiles and generated files).
 ${context()}`
@@ -288,11 +295,12 @@ try {
   phase('Review')
   const review = await reviewLoop(null, 'review')
 
-  // ---------- Verify, then the size gate ----------
+  // ---------- Verify (size is measured, not gated) ----------
   phase('Verify')
   const verified = await verifyLoop('verify', 'Verify')
-  if (verified.changedLines > maxLines) {
-    halt('NEEDS_HUMAN', { reason: `slice changes ${verified.changedLines} lines excluding tests and generated code (limit ${maxLines}): split it so a human can review it`, stage: 'size' })
+  // size is a target, never a stop: say so in the owner's packet and go on
+  if (verified.changedLines > targetLines) {
+    deviations.push(`${verified.changedLines} changed source lines against a target of ${targetLines}`)
   }
 
   // ---------- Gates: security + smoke in parallel, each with bounded fix rounds ----------
@@ -307,12 +315,16 @@ try {
       () => (a.smoke === false ? Promise.resolve(SMOKE_OFF)
         : agent(smokeBrief(), { agentType: 'smoke-tester', schema: SMOKE, phase: 'Gates', label: `smoke r${round + 1}`, model: FAST.model })),
     ])
-    security = sec || { verdict: 'BLOCK', blocking: [], should: [], report: 'security-reviewer returned nothing' }
-    smoke = smk || { result: 'FAIL', report: 'smoke-tester returned nothing' }
+    // an empty answer is a model or API failure, not a finding: fixing it would loop
+    if (!sec) halt('NEEDS_HUMAN', { reason: 'security-reviewer returned nothing (model or API)', stage: 'gates' })
+    if (!smk) halt('NEEDS_HUMAN', { reason: 'smoke-tester returned nothing (model or API)', stage: 'gates' })
+    security = sec
+    smoke = smk
     note('security', security.report)
     note('smoke', smoke.report)
     if (security.verdict === 'NEEDS_BRIEF' || smoke.result === 'NEEDS_BRIEF') halt('NEEDS_HUMAN', { reason: 'a gate asked for a better brief', stage: 'gates' })
     const secBlock = security.verdict === 'BLOCK'
+    if (secBlock && !(security.blocking || []).length) halt('NEEDS_HUMAN', { reason: 'security-reviewer said BLOCK with no blocking finding', stage: 'gates' })
     const smokeFail = smoke.result === 'FAIL'
     if (!secBlock && !smokeFail) break
     if (secBlock) rounds.security++
@@ -324,7 +336,9 @@ try {
     if (secBlock) items.push({ security: security.blocking })
     if (smokeFail) items.push({ smoke: smoke.report, evidence: smoke.evidence || [] })
     log(`gates: ${secBlock ? 'security BLOCK ' : ''}${smokeFail ? 'smoke FAIL' : ''}`)
+    const before = commits.length
     await implement(fixBrief('gate', items, 'Security findings take the safer fix.'), 'Gates', `fix gates r${round + 1}`, 'fixGates')
+    if (commits.length === before) halt('NEEDS_HUMAN', { reason: 'gate fixer changed nothing', stage: 'gates', open: { security: security.blocking, smoke: smoke.report } })
     await verifyLoop('verify after gate fix', 'Gates')
   }
   carried.should.push(...(security.should || []))
@@ -333,7 +347,7 @@ try {
   // Security and smoke are not re-run for fixes made here; those fixes are reviewed and verified.
   phase('Final review')
   for (let pass = 0; commits.length > reviewed; pass++) {
-    if (pass >= maxRounds) halt('NEEDS_HUMAN', { reason: `fixes kept arriving after ${maxRounds} final review passes`, stage: 'final-review' })
+    if (pass >= finalPasses) halt('NEEDS_HUMAN', { reason: `fixes kept arriving after ${finalPasses} final review passes`, stage: 'final-review' })
     const before = commits.length
     await reviewLoop(commits.slice(reviewed), 'review fixes')
     if (commits.length > before) await verifyLoop('verify after review fixes', 'Final review')
@@ -342,6 +356,7 @@ try {
   return result('READY', {
     verification: 'PASS',
     changedLines: verified.changedLines,
+    targetLines,
     coverage: review.coverage || [],
     security: security.verdict,
     smoke: smoke.result,

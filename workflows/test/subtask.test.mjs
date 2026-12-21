@@ -67,7 +67,7 @@ test('the fixer gets blocking findings only; the approving review\'s should find
 })
 
 test('mechanical stages use the fast model, judgement stages inherit', async () => {
-  const { calls } = await run('subtask.js', { ...ARGS, smoke: true }, {
+  const { calls } = await run('subtask.js', { ...ARGS, smoke: true, maxRounds: 3 }, {
     implementer: [impl(['a1 feat']), impl(['b2 fmt']), impl(['c3 types'])],
     verifier: [
       { result: 'PASS', formatterChanged: ['src/a.ts'], changedLines: 100, report: 'fmt' },
@@ -94,12 +94,50 @@ test('verification is scoped to affected packages unless verifyScope is full', a
   assert.match(full.calls.find((c) => c.type === 'verifier').prompt, /the full suite/)
 })
 
-test('an oversized slice stops with a request to split it', async () => {
-  const { result } = await run('subtask.js', { ...ARGS, maxLines: 400 }, {
+test('an oversized slice ships with a size note instead of stopping', async () => {
+  const { result, labels } = await run('subtask.js', { ...ARGS, targetLines: 700 }, {
     verifier: [{ result: 'PASS', changedLines: 950, report: 'pass' }],
   })
+  assert.equal(result.status, 'READY')
+  assert.equal(result.changedLines, 950)
+  assert.equal(result.targetLines, 700)
+  assert.ok(result.deviations.some((d) => d.includes('950') && d.includes('700')))
+  assert.deepEqual(labels, ['implement eng-1-s1', 'review r1', 'verify r1'])
+})
+
+test('the target defaults to 800 and maxLines still works as its old name', async () => {
+  const dflt = await run('subtask.js', ARGS, {})
+  assert.equal(dflt.result.targetLines, 800)
+  const old = await run('subtask.js', { ...ARGS, maxLines: 600 }, {})
+  assert.equal(old.result.targetLines, 600)
+})
+
+test('the implementer brief asks for one commit, proportional tests and a size target', async () => {
+  const { calls } = await run('subtask.js', ARGS, {})
+  const brief = calls.find((c) => c.type === 'implementer').prompt
+  assert.match(brief, /ONE commit/)
+  assert.match(brief, /TARGET SIZE: about 800 source lines/)
+  assert.match(brief, /proportional tests/)
+  assert.doesNotMatch(brief, /red → green → refactor/)
+})
+
+test('a SHOULD finding never starts a fix round', async () => {
+  const { result, labels } = await run('subtask.js', ARGS, {
+    'code-challenger': [review([], [finding('rename this')])],
+  })
+  assert.equal(result.status, 'READY')
+  assert.equal(result.rounds.review, 0)
+  assert.deepEqual(labels, ['implement eng-1-s1', 'review r1', 'verify r1'])
+  assert.equal(result.carried.should.length, 1)
+})
+
+test('by default one fix round is allowed, then a still-blocking review escalates', async () => {
+  const { result, labels } = await run('subtask.js', ARGS, {
+    implementer: [impl(['a1 feat']), impl(['b2 fix'])],
+    'code-challenger': [review([finding('a')]), review([finding('b')])],
+  })
   assert.equal(result.status, 'NEEDS_HUMAN')
-  assert.equal(result.stage, 'size')
+  assert.deepEqual(labels, ['implement eng-1-s1', 'review r1', 'fix review r1', 'review r2'])
 })
 
 test('a failed re-verify after a gate fix gets a fix round instead of escalating', async () => {
@@ -156,4 +194,56 @@ test('review blocking after maxRounds escalates with the open findings', async (
   })
   assert.equal(result.status, 'NEEDS_HUMAN')
   assert.equal(result.open[0].issue, 'B1')
+})
+
+test('a gate that returns nothing halts for a human instead of looping', async () => {
+  const sec = await run('subtask.js', { ...ARGS, security: true }, { 'security-reviewer': [null] })
+  assert.equal(sec.result.status, 'NEEDS_HUMAN')
+  assert.equal(sec.result.stage, 'gates')
+  assert.match(sec.result.reason, /security-reviewer returned nothing/)
+  assert.equal(sec.labels.filter((l) => l.startsWith('security')).length, 1)
+  assert.ok(!sec.labels.includes('fix gates r1'))
+
+  const smk = await run('subtask.js', { ...ARGS, smoke: true }, { 'smoke-tester': [null] })
+  assert.equal(smk.result.status, 'NEEDS_HUMAN')
+  assert.equal(smk.result.stage, 'gates')
+  assert.match(smk.result.reason, /smoke-tester returned nothing/)
+})
+
+test('a security BLOCK without blocking findings halts for a human', async () => {
+  const { result, labels } = await run('subtask.js', { ...ARGS, security: true }, {
+    'security-reviewer': [{ verdict: 'BLOCK', blocking: [], should: [], report: 'block' }],
+  })
+  assert.equal(result.status, 'NEEDS_HUMAN')
+  assert.equal(result.stage, 'gates')
+  assert.ok(!labels.includes('fix gates r1'))
+})
+
+test('a gate fixer that makes no commit halts instead of re-running the gates', async () => {
+  const { result, labels } = await run('subtask.js', { ...ARGS, security: true }, {
+    implementer: [impl(['a1 feat']), impl([])],
+    'security-reviewer': () => ({ verdict: 'BLOCK', blocking: [finding('sql injection')], should: [], report: 'block' }),
+  })
+  assert.equal(result.status, 'NEEDS_HUMAN')
+  assert.equal(result.stage, 'gates')
+  assert.match(result.reason, /gate fixer changed nothing/)
+  assert.ok(!labels.includes('verify after gate fix r1'))
+  assert.ok(!labels.includes('security r2'))
+})
+
+test('a tests, docs or infra only diff is verified without dependent packages', async () => {
+  const scoped = await run('subtask.js', ARGS)
+  const prompt = scoped.calls.find((c) => c.type === 'verifier').prompt
+  assert.match(prompt, /git diff --name-only main\.\.\.HEAD/)
+  assert.match(prompt, /only the changed test files/)
+  const full = await run('subtask.js', { ...ARGS, verifyScope: 'full' })
+  assert.doesNotMatch(full.calls.find((c) => c.type === 'verifier').prompt, /--name-only/)
+})
+
+test('args given as a JSON string work like an object', async () => {
+  const obj = await run('subtask.js', ARGS, { implementer: [impl(['a1 feat'])] })
+  const str = await run('subtask.js', JSON.stringify(ARGS), { implementer: [impl(['a1 feat'])] })
+  assert.equal(str.result.status, 'READY')
+  assert.equal(str.result.ticket, 'ENG-1')
+  assert.deepEqual(str.labels, obj.labels)
 })

@@ -5,7 +5,7 @@
 //
 // args:
 //   ticket, worktree, spec, profile, branchPattern ("{linear_branch}-s{n}-{slug}"),
-//   baseBranch (Linear gitBranchName), maxRounds (default 2)
+//   baseBranch (Linear gitBranchName), maxRounds (default 1)
 //
 // Returns { status: APPROVED | NEEDS_HUMAN | FAILED, plan, review, rounds, reports }.
 // APPROVED means the design-challenger approved; the coordinator then asks the
@@ -23,8 +23,8 @@ export const meta = {
   ],
 }
 
-const a = args || {}
-const maxRounds = a.maxRounds || 2
+const a = typeof args === 'string' ? JSON.parse(args) : (args || {})
+const maxRounds = a.maxRounds || 1
 const asText = (v) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
 const questions = (p) => p.openQuestions || []
 
@@ -37,7 +37,7 @@ const SLICE = {
     priority: { type: 'integer', description: '1 urgent .. 4 low' },
     dependsOn: { type: 'array', items: { type: 'integer' } },
     files: { type: 'array', items: { type: 'string' } },
-    testsFirst: { type: 'array', items: { type: 'string' } },
+    testsFirst: { type: 'array', items: { type: 'string' }, description: 'the behaviours the slice tests prove, and how to run only them' },
     flagImpact: { type: 'string' },
     revertCost: { type: 'string' },
     doneWhen: { type: 'array', items: { type: 'string' } },
@@ -91,7 +91,7 @@ ${asText(a.profile)}`
 
 const planBrief = () => `TASK: design the stack of subtasks (slices) for ${a.ticket}.
 GOAL: the spec's goal reached through small, independently reviewable and revertable slices, each shippable on its own.
-GUARDRAILS: the spec's Guardrails and the repo's AGENTS.md; under ~400 changed lines per slice excluding tests and generated code (flag above ~800); at most 5 slices, else propose splitting the ticket; one behaviour end to end per slice, never one slice per layer; walking skeleton first; feature flag per the repo's mechanism when behaviour is user-visible and spans slices or carries rollout risk; tests named before code; no speculative generality; honest dependencies; a priority per slice.
+GUARDRAILS: the spec's Guardrails and the repo's AGENTS.md; target 600 to 800 non-test source lines per slice, no hard limit; a ticket that fits in one slice is one slice; at most 3 slices, else propose splitting the ticket; one behaviour end to end per slice, never one slice per layer; a flag, shadow mode or compatibility layer only when a real rollout risk needs it; a refactor deletes more than it adds and kills the old path instead of running two; name the behaviours the tests prove, tests proportional (about as many test lines as source lines), no matrices; no speculative generality; honest dependencies; a priority per slice.
 DONE WHEN: you return the STACK PLAN as structured output (slices with slug, goal, priority, dependsOn, doneWhen, guardrails, testsFirst, steps, smoke, security) plus the markdown report.
 ${context()}`
 
@@ -109,7 +109,7 @@ ${context()}`
 
 const challengeBrief = (plan) => `TASK: break this plan before any code exists: reversibility, slice size and independence, hidden coupling (grep the callers), tests that would really fail first, flag strategy, data compatibility, repo rules, a simpler alternative.
 GOAL: no slice that cannot be merged and reverted alone, no acceptance criterion without a test, no plan that contradicts AGENTS.md.
-GUARDRAILS: read-only; every blocking finding needs evidence from the code or the docs; APPROVE when nothing is blocking even if you have notes.
+GUARDRAILS: read-only; every blocking finding needs evidence from the code or the docs; at most 3 SHOULD findings, about the design and never about test mechanics; a slice above 800 lines is not a finding; APPROVE when nothing is blocking even if you have notes.
 DONE WHEN: you return the DESIGN REVIEW as structured output (APPROVE | REVISE).
 PLAN:
 ${asText(plan.report)}
