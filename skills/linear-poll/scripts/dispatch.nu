@@ -26,6 +26,7 @@
 
 use names.nu session-name
 use quote.nu shell-quote
+use lock.nu with-lock
 
 def resolve-harness [requested: string] {
   let h = if $requested == "auto" { $env.AW_HARNESS? | default "auto" } else { $requested }
@@ -88,62 +89,83 @@ def main [
   let harness = (resolve-harness $harness)
   if "CLAUDECODE" in $env { hide-env CLAUDECODE }
   let skill_dir = ($env.CURRENT_FILE | path dirname)
-  let wt = (^nu $"($skill_dir)/ensure-worktree.nu" $repo_path $branch --ticket $ticket | str trim)
-  if $wt == "" {
-    error make { msg: "ensure-worktree.nu returned no path" }
+  let lock_dir = (if ($env.AW_LOCK_DIR? | default "") != "" { $env.AW_LOCK_DIR } else { "~/.claude/agent-workflow/locks" } | path expand)
+
+  with-lock $lock_dir $"dispatch-($ticket)" {||
+    let live = (
+      try {
+        let r = (do { ^nu $"($skill_dir)/sessions.nu" $ticket --json } | complete)
+        if $r.exit_code == 0 { $r.stdout | from json | where {|s| $s.pid? != null } } else { [] }
+      } catch { [] }
+    )
+    if ($live | length) > 0 {
+      let s = ($live | first)
+      print ({
+        ticket: $ticket
+        mode: "exists"
+        session: ($s.id? | default "")
+        name: ($s.name? | default $ticket)
+      } | to json --raw)
+      return
+    }
+
+    let wt = (^nu $"($skill_dir)/ensure-worktree.nu" $repo_path $branch --ticket $ticket | str trim)
+    if $wt == "" {
+      error make { msg: "ensure-worktree.nu returned no path" }
+    }
+
+    let name = (session-name $ticket $title)
+    if $harness == "pi" {
+      dispatch-pi $wt $ticket $branch $name $skill $dispatcher $model $instruction
+      return
+    }
+    let prompt = (with-instruction ($"/($skill) ($ticket) ($dispatcher)" | str trim) $instruction)
+    mut args = ["--name" $name "--agent" "ticket-coordinator" "--permission-mode" $permission_mode]
+    if $model != "" { $args = ($args | append ["--model" $model]) }
+
+    cd $wt
+    let bg_args = (["--bg"] | append $args | append [$prompt])
+    # Redirect to files rather than pipes so a detached session can never hold
+    # the dispatcher's stdout/stderr open.
+    let tmp_out = (^mktemp | str trim)
+    let tmp_err = (^mktemp | str trim)
+    let exit_code = (try { ^claude ...$bg_args out> $tmp_out err> $tmp_err; 0 } catch { 1 })
+    let stdout = (open --raw $tmp_out | into string)
+    let stderr = (open --raw $tmp_err | into string)
+    ^rm -f $tmp_out $tmp_err
+
+    if $exit_code == 0 {
+      # output looks like: "backgrounded · 7c5dcf5d · ENG-123 · Fix login redirect"
+      let line = ($stdout | lines | where {|l| $l | str contains "backgrounded" } | append [""] | first)
+      let id = ($line | split row "·" | each {|p| $p | str trim } | append ["" ""] | get 1)
+      print ({
+        ticket: $ticket
+        name: $name
+        worktree: $wt
+        branch: $branch
+        mode: "bg"
+        session: $id
+      } | to json --raw)
+      return
+    }
+
+    let err = ($stderr + $stdout)
+    let untrusted = ($err | str lowercase | str contains "not trusted")
+    if $untrusted and ("TMUX" in $env) {
+      let quoted = (["claude"] | append $args | append [$prompt] | each {|a| shell-quote $a } | str join " ")
+      ^tmux new-window -n $ticket -c $wt $quoted
+      print ({
+        ticket: $ticket
+        name: $name
+        worktree: $wt
+        branch: $branch
+        mode: "tmux"
+        session: ""
+        note: "worktree not trusted yet: accept the trust dialog in the new tmux window; the session then continues there (press ← or /background to detach it)"
+      } | to json --raw)
+      return
+    }
+
+    error make { msg: $"claude --bg failed in ($wt): ($err | str trim)" }
   }
-
-  let name = (session-name $ticket $title)
-  if $harness == "pi" {
-    dispatch-pi $wt $ticket $branch $name $skill $dispatcher $model $instruction
-    return
-  }
-  let prompt = (with-instruction ($"/($skill) ($ticket) ($dispatcher)" | str trim) $instruction)
-  mut args = ["--name" $name "--agent" "ticket-coordinator" "--permission-mode" $permission_mode]
-  if $model != "" { $args = ($args | append ["--model" $model]) }
-
-  cd $wt
-  let bg_args = (["--bg"] | append $args | append [$prompt])
-  # Redirect to files rather than pipes so a detached session can never hold
-  # the dispatcher's stdout/stderr open.
-  let tmp_out = (^mktemp | str trim)
-  let tmp_err = (^mktemp | str trim)
-  let exit_code = (try { ^claude ...$bg_args out> $tmp_out err> $tmp_err; 0 } catch { 1 })
-  let stdout = (open --raw $tmp_out | into string)
-  let stderr = (open --raw $tmp_err | into string)
-  ^rm -f $tmp_out $tmp_err
-
-  if $exit_code == 0 {
-    # output looks like: "backgrounded · 7c5dcf5d · ENG-123 · Fix login redirect"
-    let line = ($stdout | lines | where {|l| $l | str contains "backgrounded" } | append [""] | first)
-    let id = ($line | split row "·" | each {|p| $p | str trim } | append ["" ""] | get 1)
-    print ({
-      ticket: $ticket
-      name: $name
-      worktree: $wt
-      branch: $branch
-      mode: "bg"
-      session: $id
-    } | to json --raw)
-    return
-  }
-
-  let err = ($stderr + $stdout)
-  let untrusted = ($err | str lowercase | str contains "not trusted")
-  if $untrusted and ("TMUX" in $env) {
-    let quoted = (["claude"] | append $args | append [$prompt] | each {|a| shell-quote $a } | str join " ")
-    ^tmux new-window -n $ticket -c $wt $quoted
-    print ({
-      ticket: $ticket
-      name: $name
-      worktree: $wt
-      branch: $branch
-      mode: "tmux"
-      session: ""
-      note: "worktree not trusted yet: accept the trust dialog in the new tmux window; the session then continues there (press ← or /background to detach it)"
-    } | to json --raw)
-    return
-  }
-
-  error make { msg: $"claude --bg failed in ($wt): ($err | str trim)" }
 }

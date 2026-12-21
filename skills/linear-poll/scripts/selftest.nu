@@ -161,6 +161,19 @@ def main [] {
   let released = (^nu $ensure $main feat/demo-10 | str trim)
   assert-eq $released $held "a released worktree is free again"
 
+  # two concurrent ensure-worktree calls take two distinct worktrees
+  let conc = (
+    [{b: "feat/demo-c1", t: "DEMO-C1"}, {b: "feat/demo-c2", t: "DEMO-C2"}]
+    | par-each {|x| {t: $x.t, b: $x.b, wt: (^nu $ensure $main $x.b --ticket $x.t | str trim)} }
+  )
+  let c1 = ($conc | where t == "DEMO-C1" | first)
+  let c2 = ($conc | where t == "DEMO-C2" | first)
+  assert-eq ($c1.wt != $c2.wt) true "concurrent ensure-worktree calls get different worktrees"
+  assert-eq (^git -C $c1.wt branch --show-current | str trim) "feat/demo-c1" "first concurrent worktree is on its own branch"
+  assert-eq (^git -C $c2.wt branch --show-current | str trim) "feat/demo-c2" "second concurrent worktree is on its own branch"
+  let c1_again = (^nu $ensure $main feat/demo-c1-s2 --ticket DEMO-C1 | str trim)
+  assert-eq $c1_again $c1.wt "a third call for the first ticket returns the first worktree again"
+
   section "profile-key.nu"
   let pkey = $"($skill_dir)/profile-key.nu"
   let cache = $"($tmp)/profiles"
@@ -212,7 +225,8 @@ def main [] {
   } | to json | save $"($tmp)/fixtures.json"
   let watch = $"($skill_dir)/watch.nu"
   let wstate = $"($tmp)/wstate"
-  let run = {|| with-env {PATH: ($env.PATH | prepend $bin), FAKE_AGENTS: $agents, AW_HARNESS: "claude"} { ^nu $watch --once --config $wcfg --fixtures $"($tmp)/fixtures.json" --state-dir $wstate | lines } }
+  let wlocks = $"($tmp)/locks"
+  let run = {|| with-env {PATH: ($env.PATH | prepend $bin), FAKE_AGENTS: $agents, AW_HARNESS: "claude", AW_LOCK_DIR: $wlocks} { ^nu $watch --once --config $wcfg --fixtures $"($tmp)/fixtures.json" --state-dir $wstate | lines } }
   let out1 = (do $run)
   assert-eq ($out1 | length) 2 "first run: two events"
   assert-eq ($out1.0 | str starts-with "info: dispatched DEMO-1 (demo-wt") true "a new ticket is dispatched into a worktree"
@@ -222,6 +236,17 @@ def main [] {
   assert-eq (open $"($wstate)/waiting.json" | get tickets | select ticket waiting) [{ticket: DEMO-6, waiting: "needs plan validation"}] "waiting.json says what each ticket waits on"
   assert-eq (do $run) [] "second run: nothing new, nothing printed"
   assert-eq ($"($wstate)/watch.log" | path exists) true "actions are logged"
+  assert-eq ($"($wstate)/watch.lock" | path exists) false "watch --once releases watch.lock on exit"
+
+  let wstate2 = $"($tmp)/wstate-locked"
+  mkdir $"($wstate2)/watch.lock"
+  $nu.pid | into string | save --force $"($wstate2)/watch.lock/owner"
+  let locked_out = (with-env {PATH: ($env.PATH | prepend $bin), FAKE_AGENTS: $agents, AW_HARNESS: "claude", AW_LOCK_DIR: $wlocks} {
+    ^nu $watch --once --config $wcfg --fixtures $"($tmp)/fixtures.json" --state-dir $wstate2 | lines
+  })
+  assert-eq $locked_out [$"tell: another watcher is already running \(pid ($nu.pid)\); this one exits"] "held watch.lock makes watch.nu --once report another watcher running"
+  assert-eq ($"($wstate2)/watch-state.json" | path exists) false "held watch.lock prevents running a cycle"
+  assert-eq ($"($wstate2)/watch.lock" | path exists) true "held watch.lock is left intact"
 
   section "follow.nu"
   let follow = $"($skill_dir)/follow.nu"
@@ -263,7 +288,7 @@ def main [] {
 
   let c_tmux = $"($tmp)/claude-tmux.log"
   let c_argv = $"($tmp)/claude-argv.log"
-  let c_env = {PATH: ($env.PATH | prepend $qbin), TMUX: "1", AW_HARNESS: "claude", FAKE_TMUX: $c_tmux, FAKE_ARGV: $c_argv}
+  let c_env = {PATH: ($env.PATH | prepend $qbin), TMUX: "1", AW_HARNESS: "claude", AW_LOCK_DIR: $wlocks, FAKE_TMUX: $c_tmux, FAKE_ARGV: $c_argv}
   let c_res = (with-env $c_env { ^nu $dispatch $main DEMO-Q feat/demo-q --title $evil | from json })
   assert-eq $c_res.mode "tmux" "untrusted claude falls back to tmux"
   let c_cmd = (open --raw $c_tmux | lines | last)
@@ -275,7 +300,7 @@ def main [] {
 
   let p_tmux = $"($tmp)/pi-tmux.log"
   let p_argv = $"($tmp)/pi-argv.log"
-  let p_env = {PATH: ($env.PATH | prepend $qbin), TMUX: "1", AW_HARNESS: "pi", FAKE_TMUX: $p_tmux, FAKE_ARGV: $p_argv}
+  let p_env = {PATH: ($env.PATH | prepend $qbin), TMUX: "1", AW_HARNESS: "pi", AW_LOCK_DIR: $wlocks, FAKE_TMUX: $p_tmux, FAKE_ARGV: $p_argv}
   let p_res = (do {
     if "REX_SESSION" in $env { hide-env REX_SESSION }
     with-env $p_env { ^nu $dispatch $main DEMO-P feat/demo-p --title $evil | from json }
@@ -287,6 +312,38 @@ def main [] {
   assert-eq ($"($qdir)/pwned2" | path exists) false "pi tmux: command substitution did not run"
   assert-eq $p_sh.exit_code 0 "pi tmux: sh -c exited cleanly"
   assert-eq (open --raw $p_argv | lines | any {|l| $l | str contains $evil }) true "pi tmux: title arrived intact in argv"
+
+  section "dispatch.nu locking"
+  let lbin = $"($tmp)/lbin"
+  let llocks = $"($tmp)/llocks"
+  mkdir $lbin
+  let bg_log = $"($tmp)/dispatch-bg.log"
+  let live_agents = $"($tmp)/live-agents.json"
+  let empty_agents = $"($tmp)/empty-agents.json"
+  $'[{"kind":"background","name":"DEMO-L · Live","id":"live99","state":"working","pid":($nu.pid),"sessionId":"s-live","cwd":"/tmp"}]' | save $live_agents
+  "[]" | save $empty_agents
+  [
+    "#!/bin/sh"
+    'case "$1" in'
+    '  agents) cat "$FAKE_AGENTS" ;;'
+    '  --bg) echo "called" >> "$BG_LOG"; echo "backgrounded · new42 · $3" ;;'
+    'esac'
+  ] | str join "\n" | save $"($lbin)/claude"
+  ^chmod +x $"($lbin)/claude"
+
+  let l_exists = (with-env {PATH: ($env.PATH | prepend $lbin), AW_HARNESS: "claude", AW_LOCK_DIR: $llocks, FAKE_AGENTS: $live_agents, BG_LOG: $bg_log} {
+    ^nu $dispatch $main DEMO-L feat/demo-l | from json
+  })
+  assert-eq $l_exists.mode "exists" "live session makes dispatch.nu return mode exists"
+  assert-eq $l_exists.session "live99" "mode exists reports the existing session id"
+  assert-eq ($bg_log | path exists) false "claude --bg is never called when a live session exists"
+
+  let l_new = (with-env {PATH: ($env.PATH | prepend $lbin), AW_HARNESS: "claude", AW_LOCK_DIR: $llocks, FAKE_AGENTS: $empty_agents, BG_LOG: $bg_log} {
+    ^nu $dispatch $main DEMO-L feat/demo-l | from json
+  })
+  assert-eq $l_new.mode "bg" "without a live session dispatch.nu dispatches as before"
+  assert-eq $l_new.session "new42" "dispatched session id is returned"
+  assert-eq ($bg_log | path exists) true "claude --bg was called"
 
   ^rm -rf $tmp
 

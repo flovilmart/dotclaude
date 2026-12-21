@@ -23,6 +23,8 @@
 # worktree look free while the ticket has slices left. The coordinator deletes
 # the file when the ticket is done:  rm -f "$(git rev-parse --absolute-git-dir)/agent-ticket"
 
+use lock.nu with-lock
+
 def checkout-branch [wt: string, branch: string, default_branch: string] {
   let local_exists = ((^git -C $wt branch --list $branch | str trim) != "")
   let remote_exists = ((^git -C $wt branch -r --list $"origin/($branch)" | str trim) != "")
@@ -91,7 +93,8 @@ def branch-finished [main_path: string, branch: string, default_branch: string] 
 
 def main [repo_path: string, branch: string, --ticket: string = ""] {
   # Resolve the main checkout even when repo_path is itself a linked worktree
-  let main_path = (^git -C $repo_path rev-parse --path-format=absolute --git-common-dir | str trim | path dirname)
+  let common_dir = (^git -C $repo_path rev-parse --path-format=absolute --git-common-dir | str trim)
+  let main_path = ($common_dir | path dirname)
   let repo_name = ($main_path | path basename)
   let parent = ($main_path | path dirname)
 
@@ -105,81 +108,81 @@ def main [repo_path: string, branch: string, --ticket: string = ""] {
     } catch { "main" }
   )
 
-  # Managed sibling worktrees: path, branch
-  let rows = (
-    ^git -C $main_path worktree list
-    | lines
-    | each {|line|
-        let cols = ($line | str trim | split row ' ' | where {|c| $c != "" })
-        let raw = ($cols | last)
-        {
-          path: $cols.0
-          raw: $raw
-          branch: ($raw | str replace --all '[' '' | str replace --all ']' '')
+  let wt = (with-lock $common_dir aw-worktree {||
+    # Managed sibling worktrees: path, branch
+    let rows = (
+      ^git -C $main_path worktree list
+      | lines
+      | each {|line|
+          let cols = ($line | str trim | split row ' ' | where {|c| $c != "" })
+          let raw = ($cols | last)
+          {
+            path: $cols.0
+            raw: $raw
+            branch: ($raw | str replace --all '[' '' | str replace --all ']' '')
+          }
         }
-      }
-    | where {|r|
-        # last column is "[branch]" for normal rows; bare, detached and prunable rows differ
-        (
-          (($r.path | path basename) | str starts-with $"($repo_name)-wt")
-          and ($r.raw | str starts-with "[")
-        )
-      }
-  )
+      | where {|r|
+          # last column is "[branch]" for normal rows; bare, detached and prunable rows differ
+          (
+            (($r.path | path basename) | str starts-with $"($repo_name)-wt")
+            and ($r.raw | str starts-with "[")
+          )
+        }
+    )
 
-  # 1. already checked out somewhere
-  let same = ($rows | where branch == $branch)
-  if ($same | length) > 0 {
-    let wt = ($same | first | get path)
-    hold $wt $ticket
-    print $wt
-    return
-  }
-
-  # 2. the worktree this ticket already holds
-  if $ticket != "" {
-    let held = ($rows | where {|r| (holder $r.path) == $ticket })
-    if ($held | length) > 0 {
-      print ($held | first | get path)
-      return
+    # 1. already checked out somewhere
+    let same = ($rows | where branch == $branch)
+    if ($same | length) > 0 {
+      let wt = ($same | first | get path)
+      hold $wt $ticket
+      return $wt
     }
-  }
 
-  # 3. a free worktree: held by no ticket, finished branch (see branch-finished) and clean tree
-  let free = (
-    $rows
-    | where {|r|
-        if (holder $r.path) != "" { return false }
-        let finished = (branch-finished $main_path $r.branch $default_branch)
-        let st = (do { ^git -C $r.path status --porcelain } | complete)
-        let is_clean = (($st.exit_code == 0) and (($st.stdout | str trim) == ""))
-        ($finished and $is_clean)
+    # 2. the worktree this ticket already holds
+    if $ticket != "" {
+      let held = ($rows | where {|r| (holder $r.path) == $ticket })
+      if ($held | length) > 0 {
+        return ($held | first | get path)
       }
-  )
-  if ($free | length) > 0 {
-    let wt = ($free | first | get path)
-    checkout-branch $wt $branch $default_branch
-    hold $wt $ticket
-    print $wt
-    return
-  }
+    }
 
-  # 4. create the next index
-  mut idx = 1
-  while ($"($parent)/($repo_name)-wt($idx)" | path exists) {
-    $idx += 1
-  }
-  let wt = $"($parent)/($repo_name)-wt($idx)"
-  let local_exists = ((^git -C $main_path branch --list $branch | str trim) != "")
-  let remote_exists = ((^git -C $main_path branch -r --list $"origin/($branch)" | str trim) != "")
-  if $local_exists {
-    ^git -C $main_path worktree add --quiet $wt $branch
-  } else if $remote_exists {
-    ^git -C $main_path worktree add --quiet --track -b $branch $wt $"origin/($branch)"
-  } else {
-    ^git -C $main_path worktree add --quiet -b $branch $wt $"origin/($default_branch)"
-  }
-  copy-worktreeinclude $main_path $wt
-  hold $wt $ticket
+    # 3. a free worktree: held by no ticket, finished branch (see branch-finished) and clean tree
+    let free = (
+      $rows
+      | where {|r|
+          if (holder $r.path) != "" { return false }
+          let finished = (branch-finished $main_path $r.branch $default_branch)
+          let st = (do { ^git -C $r.path status --porcelain } | complete)
+          let is_clean = (($st.exit_code == 0) and (($st.stdout | str trim) == ""))
+          ($finished and $is_clean)
+        }
+    )
+    if ($free | length) > 0 {
+      let wt = ($free | first | get path)
+      checkout-branch $wt $branch $default_branch
+      hold $wt $ticket
+      return $wt
+    }
+
+    # 4. create the next index
+    mut idx = 1
+    while ($"($parent)/($repo_name)-wt($idx)" | path exists) {
+      $idx += 1
+    }
+    let wt = $"($parent)/($repo_name)-wt($idx)"
+    let local_exists = ((^git -C $main_path branch --list $branch | str trim) != "")
+    let remote_exists = ((^git -C $main_path branch -r --list $"origin/($branch)" | str trim) != "")
+    if $local_exists {
+      ^git -C $main_path worktree add --quiet $wt $branch
+    } else if $remote_exists {
+      ^git -C $main_path worktree add --quiet --track -b $branch $wt $"origin/($branch)"
+    } else {
+      ^git -C $main_path worktree add --quiet -b $branch $wt $"origin/($default_branch)"
+    }
+    copy-worktreeinclude $main_path $wt
+    hold $wt $ticket
+    $wt
+  })
   print $wt
 }

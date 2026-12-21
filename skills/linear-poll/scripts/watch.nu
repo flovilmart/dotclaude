@@ -29,6 +29,7 @@ use config.nu *
 use rules.nu *
 use linear.nu
 use events.nu *
+use lock.nu [with-lock lock-owner]
 
 const COOLDOWN = 10min
 
@@ -95,7 +96,9 @@ def dispatch [cfg, a] {
   mut args = [$a.repo $a.ticket $a.branch "--title" ($a.title? | default "") "--dispatcher" ($cfg.dispatcher_name? | default "dispatcher") "--permission-mode" ($cfg.permission_mode? | default "auto")]
   if ($cfg.model? | default "") != "" { $args = ($args | append ["--model" $cfg.model]) }
   let out = (^nu $"($dir)/dispatch.nu" ...$args | from json)
-  if $out.mode == "tmux" {
+  if $out.mode == "exists" {
+    $"info: ($a.ticket) already has a coordinator \(($out.name)\), not dispatched"
+  } else if $out.mode == "tmux" {
     $"tell: ($a.ticket) dispatched in a tmux window: accept the workspace trust dialog there once \(($out.worktree | path basename)\)"
   } else {
     $"info: dispatched ($a.ticket) \(($out.worktree | path basename), bg ($out.session)\)"
@@ -206,37 +209,46 @@ def main [
   let key = if $fixtures != null { "" } else { linear auth $cfg }
   if $check { check $cfg $key $dir; return }
 
+  let run_loop = {||
+    if not $dry_run { $nu.pid | into string | save --force $"($dir)/watch.pid" }
+    let interval = (($cfg.watch_interval? | default 60) * 1sec)
+    mut state = (load-state $dir)
+    mut n = 0
+    mut failures = 0
+    loop {
+      let now = (date now)
+      if not $once and not (in-hours $cfg $now) { sleep 5min; continue }
+      let with_prs = ($n mod 2 == 0)
+      let res = (try { {ok: (cycle $cfg $key $fixtures $dry_run $dir $state $with_prs)} } catch {|e| {err: $e.msg} })
+      if "ok" in $res {
+        $state = $res.ok
+        if not $dry_run { save-state $dir $state }
+        $failures = 0
+      } else {
+        $failures += 1
+        log-line $dir $"cycle failed: ($res.err)"
+        if $failures == 5 or $once { emit $dir $"tell: watcher cycle failing \(($failures)x\): ($res.err)" }
+      }
+      $n += 1
+      if $once { break }
+      sleep $interval
+    }
+  }
+
+  if $dry_run {
+    do $run_loop
+    return
+  }
+
   # one watcher at a time: a second one (another Monitor, a cron tick) would act twice
-  let pidfile = $"($dir)/watch.pid"
-  if not $dry_run and ($pidfile | path exists) {
-    let other = (open --raw $pidfile | str trim)
-    if $other != ($nu.pid | into string) and ((do { ^ps -p $other } | complete).exit_code == 0) {
+  try {
+    with-lock $dir watch $run_loop --wait 200ms --stale 10000day
+  } catch {|e|
+    if $e.msg == "lock watch is busy" {
+      let other = (lock-owner $dir watch)
       emit $dir $"tell: another watcher is already running \(pid ($other)\); this one exits"
       return
     }
-  }
-  if not $dry_run { $nu.pid | into string | save --force $pidfile }
-
-  let interval = (($cfg.watch_interval? | default 60) * 1sec)
-  mut state = (load-state $dir)
-  mut n = 0
-  mut failures = 0
-  loop {
-    let now = (date now)
-    if not $once and not (in-hours $cfg $now) { sleep 5min; continue }
-    let with_prs = ($n mod 2 == 0)
-    let res = (try { {ok: (cycle $cfg $key $fixtures $dry_run $dir $state $with_prs)} } catch {|e| {err: $e.msg} })
-    if "ok" in $res {
-      $state = $res.ok
-      if not $dry_run { save-state $dir $state }
-      $failures = 0
-    } else {
-      $failures += 1
-      log-line $dir $"cycle failed: ($res.err)"
-      if $failures == 5 or $once { emit $dir $"tell: watcher cycle failing \(($failures)x\): ($res.err)" }
-    }
-    $n += 1
-    if $once { break }
-    sleep $interval
+    error make { msg: $e.msg }
   }
 }
