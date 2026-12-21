@@ -28,6 +28,7 @@
 use config.nu *
 use rules.nu *
 use linear.nu
+use events.nu *
 
 const COOLDOWN = 10min
 
@@ -45,13 +46,13 @@ def in-hours [cfg, now: datetime] {
 }
 
 def log-line [dir: string, msg: string] {
-  $"((date now) | format date '%Y-%m-%dT%H:%M:%S%z') ($msg)\n" | save --append $"($dir)/watch.log"
+  append-line $"($dir)/watch.log" $"((date now) | format date '%Y-%m-%dT%H:%M:%S%z') ($msg)" --max-bytes 1048576
 }
 
 # An event for the dispatcher: stdout, events.log (follow.nu delivers it) and watch.log
 def emit [dir: string, line: string] {
   print $line
-  $"($line)\n" | save --append $"($dir)/events.log"
+  append-line $"($dir)/events.log" $line --max-bytes 524288
   log-line $dir $line
 }
 
