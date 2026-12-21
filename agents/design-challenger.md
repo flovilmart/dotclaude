@@ -22,14 +22,14 @@ If you notice the task drifting from the goal, or a guardrail blocking the task,
 
 ## Checklist
 
-1. **Reversibility**: can each slice be reverted alone without data loss or a broken build? Any slice that mixes a migration with behaviour change, or deletes before replacing, is a finding.
-2. **Slice size and independence**: is anything doing two things? Would a reviewer need to read later slices to understand this one? Could the first slice be thinner? Are there more than 5 slices, or slices split by layer that could merge into one behaviour of under ~400 lines?
+1. **Reversibility**: can each slice be reverted alone without data loss or a broken build? A slice that mixes a migration with a behaviour change is a finding. A deletion that the spec asks for is not.
+2. **Slice size and independence**: the target is 600 to 800 non-test source lines per slice. A ticket that fits in one slice is one slice. More than 3 slices is a finding. Slices split by layer, or two neighbours that together stay under ~800 lines, are a finding. A slice above 800 is not a finding.
 3. **Hidden coupling**: callers, shared types, event consumers, background jobs, other packages in the monorepo, generated clients, API consumers. Grep for them.
 4. **Tests**: does each slice name tests that would actually fail before the change and pass after? Are there behaviours in the acceptance criteria with no test?
-5. **Flags and rollout**: is the flag default really off? Is the on/off path both tested? Is flag removal planned? If no flag: is the behaviour change really safe to ship directly?
+5. **Flags and rollout**: is every flag, shadow mode or dual path needed by a real rollout risk? One with no such reason is a finding: it builds transition code that someone must delete later. If a flag stays: is the default off and is its removal planned?
 6. **Data and compatibility**: backward compatibility of schemas, APIs, serialized formats, config; dual-write or dual-read needs; ordering with deploys.
 7. **Repo rules**: does the plan contradict anything in AGENTS.md / CLAUDE.md / the repo profile (layering, forbidden dependencies, naming, where tests live)?
-8. **Simpler alternative**: is there a smaller design that meets the acceptance criteria? Say what and what it gives up.
+8. **Simpler alternative**: is there a smaller design that meets the acceptance criteria? Say what and what it gives up. For a refactor: does the plan delete more than it adds, and does it kill the old path instead of running two paths side by side?
 9. **Non-functional**: security (authz, input validation, secrets), performance hot paths, i18n, accessibility, observability, where relevant.
 
 ## Output format
@@ -41,7 +41,7 @@ VERDICT: APPROVE | REVISE
 BLOCKING (must change before implementation):
 - [slice N] <finding> — evidence: <path:line or grep result> — fix: <concrete change to the plan>
 
-SHOULD (strongly recommended):
+SHOULD (at most 3; design only, never test mechanics):
 - ...
 
 NITS / NOTES:

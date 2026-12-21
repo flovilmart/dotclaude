@@ -126,3 +126,24 @@ def "with neither config the error says how to create one" [] {
   assert not equal $r.exit_code 0
   assert ($r.stderr | str contains "run /agent-workflow start")
 }
+
+@test
+def "the old max_slice_lines name loads as slice_target_lines" [] {
+  let cfg = (load-config (yaml-config "team_key: X\nmax_slice_lines: 600\nrepos:\n  - match: default\n    repo: ~/a\n"))
+  assert equal $cfg.slice_target_lines 600
+  assert ("max_slice_lines" not-in ($cfg | columns))
+}
+
+@test
+def "an explicit slice_target_lines wins over the old name" [] {
+  let cfg = (load-config (yaml-config "team_key: X\nmax_slice_lines: 600\nslice_target_lines: 700\nrepos:\n  - match: default\n    repo: ~/a\n"))
+  assert equal $cfg.slice_target_lines 700
+}
+
+@test
+def "the lane must be lean or full" [] {
+  let ok = (load-config (yaml-config "team_key: X\nlane: full\nrepos:\n  - match: default\n    repo: ~/a\n"))
+  assert equal $ok.lane "full"
+  let msg = (try { load-config (yaml-config "team_key: X\nlane: fast\nrepos:\n  - match: default\n    repo: ~/a\n"); "loaded" } catch {|e| $e.msg })
+  assert ($msg | str contains "`lane` must be one of lean, full")
+}

@@ -1,6 +1,6 @@
 ---
 name: ticket-workflow
-description: "The per-ticket pipeline run by a ticket-coordinator session inside the ticket's worktree — claim the Linear issue, build a repo profile, gate the spec (ask clarifications into the Linear task), plan a stack of small reversible slices, challenge the design, implement each slice XP-style with adversarial review and verification, open stacked PRs, update Linear. Use when a session is started with \"/ticket-workflow <ticket-id> [dispatcher-session]\" or when the user says \"work ticket ENG-123 end to end\"."
+description: "The per-ticket pipeline run by a ticket-coordinator session inside the ticket's worktree: claim the Linear issue, read the spec (ask only real blockers), cut the work into PR-sized slices (target 600 to 800 source lines), build each slice in conductor mode (skills/conduct: one implementer per change, you read the diff), open draft PRs, update Linear, handle PR events. A full lane with plan, review, verify, security and smoke gates is opt-in. Use when a session is started with \"/ticket-workflow <ticket-id> [dispatcher-session]\" or when the user says \"work ticket ENG-123 end to end\"."
 argument-hint: "<ticket-id> [dispatcher-session-name]"
 allowed-tools: [Agent, Workflow, Bash, Read, Write, Edit, Glob, Grep, ListAgents, SendMessage, Skill, mcp__plugin_linear_linear__get_issue, mcp__plugin_linear_linear__list_issues, mcp__plugin_linear_linear__list_comments, mcp__plugin_linear_linear__save_issue, mcp__plugin_linear_linear__save_comment, mcp__plugin_linear_linear__list_issue_statuses]
 ---
@@ -9,7 +9,16 @@ allowed-tools: [Agent, Workflow, Bash, Read, Write, Edit, Glob, Grep, ListAgents
 
 Ticket = `$0`. Dispatcher session = `$1` (may be empty; then `ListAgents` finds the user's main session, or you simply rely on Linear comments).
 
-You are the coordinator (see the `ticket-coordinator` agent for your contract). Every phase below that says **delegate** is a subagent launched with `run_in_background: true`; you then end your turn with a one-line status and continue when its completion notification arrives. Read the state file first if it exists: `~/.claude/agent-workflow/state/<ticket>.md`; resume from the recorded phase instead of restarting.
+You are the coordinator (see the `ticket-coordinator` agent for your contract). Every phase below that says **delegate** is a subagent launched with `run_in_background: true`; you then end your turn with a one-line status and continue when its completion notification arrives.
+
+## Lanes
+
+Config `lane` (default `lean`) picks the lane. A ticket label `full-pipeline` forces `full` for that ticket.
+
+- **Lean (default).** You are the conductor: read `~/.claude/skills/conduct/SKILL.md` and follow its loop. You read the ticket and the code, write the `## Spec` yourself, cut the work, brief one `implementer` per change, read each diff, run the scoped checks, and ship a draft PR. The owner is the smoke test. No spec-challenger, no plan workflow, no design-challenger, no code-challenger, no verifier and no smoke-tester. The `security-reviewer` runs once, only on a slice that touches auth, crypto, permissions, dependencies, an input boundary, infra or stored user data. The phases below say what changes in this lane.
+- **Full.** The phases run as written: spec-challenger, `plan.js`, `subtask.js` with its review, verify, security and smoke gates. Use it for a ticket that you cannot hold in one head or that the owner wants gated.
+
+In both lanes: the PR target is **600 to 800 non-test source lines** (`slice_target_lines`). There is no hard stop. An overshoot goes in the PR note. A ticket that fits in one slice is one slice. Only BLOCKING findings cause work. A SHOULD or a NIT goes in the PR note and never starts a run. Read the state file first if it exists: `~/.claude/agent-workflow/state/<ticket>.md`; resume from the recorded phase instead of restarting.
 
 Config: `~/.claude/skills/agent-workflow/config.local.yaml` (state names, labels, marker, branch pattern, stack tool, human gates). Every Linear comment you write starts with `<comment_marker> · <ticket> · <phase>`.
 
@@ -17,7 +26,7 @@ Config: `~/.claude/skills/agent-workflow/config.local.yaml` (state names, labels
 
 The pipeline is autonomous between three human touchpoints. Make each one as cheap as possible for the person:
 
-1. **Plan approval (owner)**, when `plan_approval: human` (the default): the owner approves the slice plan in Linear before any code is written.
+1. **Plan approval (owner)**, when `plan_approval: human` (the default) and the plan has more than one slice: the owner approves the slice plan in Linear before any code is written. A ticket that fits in one slice has no plan gate: the draft PR is the gate.
 2. **Validation (owner)**: every PR stays a draft, with a validation note on the Linear sub-issue (`pr-body.md`), until the owner marks it **Ready for review**. That's the owner's sign-off; GitHub doesn't let them approve a PR the agent opened under their account. Nobody else is requested before that.
 3. **Approval (coworker)**: once the PR is validated, request the coworker. Auto-merge only after their approval.
 
@@ -37,9 +46,11 @@ DONE WHEN: <end condition + report format>
 CONTEXT: <spec, repo profile, slice/sub-issue, branch, base branch, prior findings>
 ```
 
+For an `implementer`, add the lines of the conduct template: `TARGET SIZE`, `TESTS` (proportional), `FACTS (already checked)`, `DESIGN`, `READ FIRST`, `SETUP`, `WORK PLAN`. They make the difference between a worker that discovers and a worker that builds.
+
 A worker that reports `MISALIGNED` stops the pipeline for that subtask until you adjust the brief or escalate to the human. Record the decision in the state file.
 
-Two steps are deterministic and run as **saved workflows** instead of hand-dispatched subagents: the plan (`~/.claude/workflows/plan.js`) and each subtask's inner loop (`~/.claude/workflows/subtask.js`). Call them with the `Workflow` tool and `scriptPath` set to the absolute path (expand `~`). A workflow runs in the background and wakes you with one structured result, so you stay free; the scripts build the four-part brief for every agent from the `args` you pass. Record each run id in the state file: `Workflow({scriptPath, resumeFromRunId})` replays finished stages from cache after a crash.
+In the **full lane**, two steps are deterministic and run as **saved workflows** instead of hand-dispatched subagents: the plan (`~/.claude/workflows/plan.js`) and each subtask's inner loop (`~/.claude/workflows/subtask.js`). Call them with the `Workflow` tool and `scriptPath` set to the absolute path (expand `~`). A workflow runs in the background and wakes you with one structured result, so you stay free; the scripts build the four-part brief for every agent from the `args` you pass. Record each run id in the state file: `Workflow({scriptPath, resumeFromRunId})` replays finished stages from cache after a crash.
 
 ---
 
@@ -63,7 +74,7 @@ Two steps are deterministic and run as **saved workflows** instead of hand-dispa
    ## Log
    - <timestamp> claimed
    ```
-6. **Repo profile, cached per repo.** Run `nu ~/.claude/skills/linear-poll/scripts/profile-key.nu <worktree>`; it prints `{repo, key, path, fresh}`. `fresh: true` → read the profile from `path` (skip the first line) and go to Phase 1 without delegating. Otherwise delegate **repo-scout** (prompt: worktree path) and stop turn.
+6. **Repo profile, cached per repo.** Run `nu ~/.claude/skills/linear-poll/scripts/profile-key.nu <worktree>`; it prints `{repo, key, path, fresh}`. `fresh: true` → read the profile from `path` (skip the first line) and go to Phase 1 without delegating. Otherwise, in the lean lane, build the profile yourself: read `AGENTS.md`, the `package.json` scripts and the CI config for the setup, the scoped check commands and the auto-fix commands, and write it to `path` with the first line `<!-- profile-key: <key> -->`. In the full lane, delegate **repo-scout** (prompt: worktree path) and stop turn.
 
 ## Phase 1 — Repo profile
 
@@ -71,7 +82,9 @@ With the profile (from the cache, or from repo-scout's report, which you first w
 
 ## Phase 2 — Spec gate
 
-Delegate **spec-challenger** with: the issue (title, description, all comments, attachment list), the repo profile, the worktree path. Stop turn.
+**Lean lane.** Do not delegate. Read the issue, its comments, the attachments and the code it points at. First, check the value: if the ticket says nice to have, or names no user and no deadline, ask the owner one question ("worth doing now?") before any work, with the clarification mechanics below. Then, if the description has a `## Spec`, use it. If not, append a `## Spec` yourself: goal, scope and out of scope, acceptance criteria, guardrails, and `Assumptions:` for every default you chose. Ask a clarification only when two plausible answers lead to different code. Record `spec: READY` and go to Phase 3.
+
+**Full lane.** Delegate **spec-challenger** with: the issue (title, description, all comments, attachment list), the repo profile, the worktree path. Stop turn.
 
 On its report:
 
@@ -85,12 +98,16 @@ On its report:
 
 ## Phase 3 — Plan and challenge
 
+**Lean lane.** Cut the work yourself, as `skills/conduct` says. A ticket that fits in about 800 source lines is one slice: write the one-line slice in the state file, skip the plan comment, the approval and the sub-issues, and go to Phase 4. A bigger ticket is 2 or 3 slices of 600 to 800 lines each (3 at most; if it needs more, say so and ask the owner to split the ticket). Post one plan comment with the slice table (goal, size estimate, depends on, risks, not now), add the `needs_plan_label`, and wait for approval when `plan_approval: human`. Then go to step 4 below (sub-issues). Steps 1 to 3 are the full lane.
+
+**Full lane.**
+
 1. Run the plan workflow and stop your turn:
    ```
    Workflow({ scriptPath: "<home>/.claude/workflows/plan.js",
-              args: { ticket, worktree, spec, profile, baseBranch: <gitBranchName>, branchPattern: <slice_branch_pattern>, maxRounds: 2 } })
+              args: { ticket, worktree, spec, profile, baseBranch: <gitBranchName>, branchPattern: <slice_branch_pattern>, maxRounds: 1 } })
    ```
-   It runs slice-planner, then design-challenger with up to two revision rounds, and returns `{ status, plan, review, rounds, reports }`.
+   It runs slice-planner, then design-challenger with one revision round, and returns `{ status, plan, review, rounds, reports }`.
 2. On the result:
    - `APPROVED`: store `plan.report` and the slice table in the state file (status `todo` per slice). Go to step 3.
    - `NEEDS_HUMAN` with `openQuestions`: treat them like a clarification round (Phase 2 mechanics: comment, label, message), then re-run the workflow with the answers appended to `spec`.
@@ -112,19 +129,22 @@ Subtasks are not a fixed sequence. Each pick is a fresh decision, and you may st
 
 **Start.** `save_issue` on the sub-issue: `state: <in_progress_state>`. Branch per `/stack-pr`: if the subtask depends on an unmerged subtask, `add` it on top of that subtask's branch (stacked); otherwise branch from the default branch (standalone). Slice 1 uses the ticket's base branch. Record branch and status `in-progress`.
 
-**Run the subtask workflow** and stop your turn:
+**Lean lane: conduct the slice.** Brief one `implementer` for the slice (or 2 or 3 in turn on this branch when the slice is big) with the template of `skills/conduct`: the slice goal in the owner's words, `TARGET SIZE`, `TESTS` (proportional), the facts you checked, the design, the guardrails and `DONE WHEN`. Launch it with `run_in_background: true` in the slice's worktree. When it reports, read the diff yourself (source first), fix small things in the same commit, send a BLOCKING finding back once to the same worker (`Agent({ resume: <job id>, prompt: <finding> })`, see `skills/conduct`), and run the scoped checks yourself. Run `security-reviewer` once if the slice touches the areas listed in **Lanes**. Collect `uncertain`, `deviations`, the real size and the tests-to-criteria mapping for the validation note. Then go to **Ship**. The rest of this phase is the full lane.
+
+**Full lane: run the subtask workflow** and stop your turn:
 ```
 Workflow({ scriptPath: "<home>/.claude/workflows/subtask.js",
            args: { ticket, branch, base: <previous subtask branch or default branch>, worktree,
                    slice: <slice details from the plan / sub-issue>, spec, profile, flag,
                    security: <security_review == always, or auto and slice.security>, smoke: <smoke_test == always, or auto and slice.smoke>,
-                   maxRounds: <max_fix_rounds>, maxLines: <max_slice_lines>, fastModel: <fast_model>, verifyModel: <verify_model>, verifyScope: <verify_scope> } })
+                   maxRounds: <max_fix_rounds>, targetLines: <slice_target_lines>, fastModel: <fast_model>, verifyModel: <verify_model>, verifyScope: <verify_scope> } })
 ```
-It runs implementer → code-challenger (fix rounds) → verifier (fix rounds, size gate) → security-reviewer and smoke-tester in parallel (fix rounds) → code-challenger again on any fix made after the first review, every agent with a four-part brief, and returns one result:
+It runs implementer → code-challenger (fix rounds) → verifier (fix rounds, size measured) → security-reviewer and smoke-tester in parallel (fix rounds) → code-challenger again on any fix made after the first review, every agent with a four-part brief, and returns one result:
 
 - `READY`: `commits`, `rounds`, `security`, `smoke`, `reports`, plus the validation packet's inputs: `coverage` (criterion → test), `smokeCriteria` and `smokeEvidence`, `uncertain` and `deviations` (what the owner should check first), `carried` (SHOULD and NIT findings still open), `changedLines`. Go to **Ship**.
+
+  `carried.should` and `carried.nits` never start a run: they go in the validation note's **Open findings** only. Only a finding that is security, data loss, or an acceptance criterion without a test is fixed at once, and it is already BLOCKING. `deviations` may say the slice went over `targetLines`: say the real number in the note and ship.
 - `BLOCKED` (`question`, `stage`): the implementer needs a human decision. Comment on the sub-issue with the precise question, message the dispatcher, mark `blocked`, end turn. On the answer, re-run the workflow with the answer appended to `slice` (use `resumeFromRunId` so finished stages replay from cache).
-- `NEEDS_HUMAN` with `stage: size`: the slice is too large to review. Re-plan it into two slices (slice-planner brief scoped to this slice, its commits as the starting point), update the sub-issues, and continue. Don't ship it whole.
 - `NEEDS_HUMAN` (`reason`, `stage`, `open`): a gate stayed red after `max_fix_rounds`, or a worker reported `MISALIGNED`. Decide: adjust the brief in `args` and re-run, or escalate with the exact `open` findings or failures. Never ship a draft past an open BLOCKING security finding.
 - `FAILED`: an agent returned nothing (API error). Re-run once with `resumeFromRunId`; then escalate.
 
@@ -146,7 +166,11 @@ If the default branch moved (sync reports conflicts) or a lower PR merged, run `
 
 ## Pull request events (any time after a PR exists)
 
+In the lean lane, read "then code-challenger on the new diff, then verifier" below as: read the new diff yourself and run the scoped checks.
+
 The poll relays PR events as one message per ticket; humans may also attach and ask. Handle each PR item in its own short cycle, then go back to **Pick** if subtasks remain:
+
+- **Merge conflicts (owner rule: check until merged)** → after every push and at every wake, until the PR is merged, run `gh pr view <n> --json mergeable,mergeStateStatus`. On `CONFLICTING` or `DIRTY`: merge the default branch into the PR branch (never rebase an open PR), resolve, have the merge verified (build, typecheck, lint, the touched tests, generated files), then push. A repo merge driver can hide a conflict locally that GitHub still sees (for example a Drizzle `_journal.json`): trust GitHub's `mergeable`, and follow the repo's own recovery (for example `pnpm tato-data db:resolve`).
 
 - **Out of draft, nobody requested** (the poll's message for a non-draft PR with no review requested) → if the slice table says `awaiting-validation`, the owner just validated it:
   1. Request the coworker: the CODEOWNERS for the changed paths, else config `reviewers` (`gh pr edit <n> --add-reviewer <login>`). Nobody found → message the dispatcher once and ask whom to request; set the slice table to `needs-reviewer` and ignore repeats of this event until the owner names someone.

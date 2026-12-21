@@ -1,10 +1,13 @@
 # Agent workflow: Linear → worktree → stacked PRs
 
 A Linear ticket **assigned to you** in the current cycle's **Todo** column becomes, without anyone typing, a dedicated
-coordinator session in its own git worktree, a spec gate that asks you only the questions that
-matter, a plan of small reversible slices challenged before code exists, XP-style implementation with
-an adversarial reviewer and a verifier per slice, and a stack of pull requests on GitHub. Your main
-session only dispatches and relays, so it stays free.
+coordinator session in its own git worktree. By default (the **lean lane**) that coordinator is a
+conductor (`skills/conduct`): it reads the ticket and the code, asks you only the questions that
+matter, cuts the work into PR-sized slices (target 600-800 non-test source lines, no hard stop),
+briefs one `implementer` per change, reads each diff itself, and opens draft pull requests on GitHub.
+You are the smoke test. The **full lane** (`lane: full`, or the ticket label `full-pipeline`) adds a
+spec gate, a challenged plan, and per slice an adversarial reviewer, a verifier, a security review and
+a smoke test. Your main session only dispatches and relays, so it stays free.
 
 It's autonomous between three human touchpoints, and it's built to make each one fast:
 
@@ -55,16 +58,17 @@ at any time and talk to it; it answers from its state file and resumes.
 | `nu/shell/inbox.nu`, `skills/inbox` | The `inbox` shell command (autoloaded) and `/inbox`: running sessions with what each waits on — **needs input** (a question: Linear clarifications, a `blocked` slice, a permission prompt), **needs plan validation**, **draft ready**, **waiting review** (a coworker's turn) — from the watcher's `waiting.json` and the state files. `inbox open` opens those waiting on you (`--all`: also waiting review) in one tmux window `inbox`, a tiled pane each labelled `<name> · <waiting>` (`--windows`: a window each); never twice; outside tmux it attaches them one after another. |
 | `skills/control-center` | A mod (auto-loaded from the skills folder): `/control` opens a live **Agents** pane in the session (the dispatcher's), refreshed every 15 s from `inbox board`: every running background agent grouped needs input → needs plan validation → draft ready → working → waiting review → done, with age, detail and PR links. Pressing an agent brings it up in tmux (`inbox attach`), `o` opens everything on you (`inbox open`), `r` refreshes; the status line keeps `agents: 2 input · 1 plan · 3 draft`, and a toast says when an agent starts waiting on you. `claude plugin test skills/control-center` runs its tests. Claude's own `claude agents` view can't carry custom labels (fixed columns, no status API), hence this pane. |
 | `skills/linear-poll/scripts/*.nu` | `ensure-worktree.nu` (sibling `<repo>-wt<N>` pool, same convention as `linear-ticket`), `dispatch.nu` (worktree + `claude --bg`, named `<ticket> · <short title>` by `names.nu`), `sessions.nu` (wraps `claude agents --json --all`), `resume.nu` (wake a stopped coordinator). |
-| `skills/ticket-workflow/` | The per-ticket pipeline the coordinator runs. `pr-body.md`: the short PR body for the coworker, and the owner's validation note (a Linear comment). |
+| `skills/conduct/` | Conductor mode for any change, with or without a ticket: the loop, the size rule (600-800 source lines, no hard stop), the brief template for an `implementer`, the findings policy (only BLOCKING causes work), worktrees and the `try/` branch. The lean lane of `/ticket-workflow` is this skill plus the Linear mechanics. |
+| `skills/ticket-workflow/` | The per-ticket pipeline the coordinator runs, in two lanes. `pr-body.md`: the short PR body for the coworker, and the owner's validation note (a Linear comment). |
 | `skills/stack-pr/` | Stacked PR mechanics: GitHub native `gh stack` when installed, manual `gh pr create --base` otherwise. |
-| `workflows/plan.js`, `workflows/subtask.js` | Saved workflows the coordinator runs with the `Workflow` tool: the plan with bounded design-challenge rounds, and each subtask's implement → review → verify (with a slice size gate) → security + smoke loop with bounded fix rounds, ending with a code review of every fix made after the first review. One structured result per run; resumable from cache. `workflows/test/` runs both offline against scripted agents (`node --test`). |
+| `workflows/plan.js`, `workflows/subtask.js` | Full lane only. Saved workflows the coordinator runs with the `Workflow` tool: the plan with bounded design-challenge rounds, and each subtask's implement → review → verify (size is measured and reported, never a stop) → security + smoke loop with one fix round for blocking findings, ending with a code review of every fix made after the first review. One structured result per run; resumable from cache. `workflows/test/` runs both offline against scripted agents (`node --test`). |
 | `agents/ticket-coordinator.md` | Main agent of each coordinator session (`--agent ticket-coordinator`): orchestrates, never implements. |
 | `agents/repo-scout.md` | Reads AGENTS.md / CLAUDE.md / manifests / CI → repo profile. |
 | `agents/spec-challenger.md` | Definition of ready; drafts the `## Spec`; asks at most five questions with defaults. |
 | `agents/slice-planner.md` | Ordered stack of small, independently revertable slices; tests first; flag strategy. |
 | `agents/design-challenger.md` | Breaks the plan before code: reversibility, coupling, tests, flags, simpler design. |
-| `agents/implementer.md` | One slice, red → green → refactor, tiny commits, repo checks before each commit. |
-| `agents/code-challenger.md` | Adversarial diff review against spec and plan. |
+| `agents/implementer.md` | One change, one commit, proportional tests (about 1:1), a size target, scoped checks, its own `TodoWrite` list. Used by both lanes and by `skills/conduct`. |
+| `agents/code-challenger.md` | Second reader of a diff. Full lane, or on request in the lean lane. Only BLOCKING findings cause work. |
 | `agents/verifier.md` | Runs the repo's real quality gates and reports verbatim. |
 | `agents/security-reviewer.md` | Dependency audit, secret scan, diff review for authz/injection/exposure; blocks a PR leaving draft. |
 | `agents/smoke-tester.md` | Starts the app the repo's way and exercises the slice's acceptance criteria, flag off and on, with evidence. |
@@ -75,6 +79,7 @@ at any time and talk to it; it answers from its state file and resumes.
 | `nu/gha.nu` | GitHub Actions output from nushell: annotations with workflow-command escaping, the job summary, and a failure's file and line from a rendered nushell error. No-op outside Actions. |
 | `nu/run-tests.nu`, `**/tests/*.nu` | Unit tests in nushell's standard style: `@test` commands (with `@ignore`, `@before-each`/`@before-all`, `@after-each`/`@after-all`) from `std/testing`, which ships the markers but no runner; `run-tests.nu` finds them with `scope commands` and runs each file in its own process. Covers the poll rules, the config reader, the Linear key handling (with a fake `op`), the shell commands and the runner itself. |
 | `hooks/agent-log.sh` + `skills/agent-workflow/scripts/report.nu` | One JSON line per subagent start/stop and session end; `/agent-workflow report` turns it into per-ticket, per-agent run counts and minutes. |
+| `pi/background-agents/timing-log.ts` + `skills/agent-workflow/scripts/timing.nu` | One JSON line per finished bash call of a subagent in `~/.claude/agent-workflow/timing.jsonl` (agent id, type, label, phase, command, ms; the runner times the call from the child's event stream because children load no hooks). `timing.nu` groups it by stage and kind of command and compares command minutes with agent wall minutes. |
 
 All agents are generic. Repository specifics come from the repo's `AGENTS.md` (or `CLAUDE.md`,
 `CONTRIBUTING.md`), which every agent reads first and which wins on conflict. Note that Claude Code
@@ -125,10 +130,13 @@ assumptions in the spec, and continues.
   (bottom of the stack first); GitHub merges only once branch
   protection, including your required reviews, is satisfied. Put required reviews in branch protection
   on each repo, or leave `auto_merge: false`.
-- **Gates before you see a draft**: verifier (lint, types, tests, slice size), security-reviewer (audit, secrets,
-  diff review, `/security-review` when available) and, for user-visible or integration slices, a
-  smoke-tester that runs the app and exercises the acceptance criteria with the flag off and on. Every
-  commit has passed an approving code-challenger review, including fixes made for the verifier or the gates.
+- **Gates before you see a draft**: in the lean lane, the coordinator read the diff and ran the scoped
+  checks, and the security-reviewer ran once on a slice that touches auth, crypto, permissions, deps,
+  inputs, infra or stored user data. In the full lane: verifier (lint, types, tests, size measured),
+  security-reviewer (audit, secrets, diff review, `/security-review` when available) and, for
+  user-visible or integration slices, a smoke-tester that runs the app and exercises the acceptance
+  criteria with the flag off and on. Every commit has passed an approving code-challenger review,
+  including fixes made for the verifier or the gates.
 - **Dead coordinators.** A ticket In Progress with no session at all is re-dispatched (the coordinator
   resumes from its state file), up to `max_redispatch` times, then labelled `agent-stalled` with a comment.
 - **Observability.** Hooks append every subagent start/stop and session end to

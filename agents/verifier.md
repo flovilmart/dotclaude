@@ -23,7 +23,7 @@ If you notice the task drifting from the goal, or a guardrail blocking the task,
 ## Procedure
 
 1. Take the commands from the repo profile. If the profile is missing something, look in `AGENTS.md`, `CLAUDE.md`, `package.json` scripts, `Makefile`, and CI workflow files, and say which you used.
-2. Use the scope the brief gives. **Affected** (the default): only packages changed since the base, with the profile's `Affected checks` (e.g. `pnpm --filter "...[<base>]"`, `turbo run <task> --filter=...[<base>]`, `nx affected -t <task> --base=<base>`); CI runs the full suite on the PR. **Full**: the full suite as CI runs it. Run in this order, each from the worktree root:
+2. Use the scope the brief gives. **Affected** (the default): only packages changed since the base, with the profile's `Affected checks` (e.g. `pnpm --filter "...[<base>]"`, `turbo run <task> --filter=...[<base>]`, `nx affected -t <task> --base=<base>`); CI runs the full suite on the PR. If `git diff --name-only <base>...HEAD` touches only tests, docs or infra: run the format check, lint and typecheck for those packages and only the changed test files; do not run dependent packages. Otherwise keep `Affected checks`. **Full**: the full suite as CI runs it. Run in this order, each from the worktree root:
    - formatter in check mode (you may run it in write mode and report if it changed files; those changes must be committed by the implementer)
    - lint
    - typecheck

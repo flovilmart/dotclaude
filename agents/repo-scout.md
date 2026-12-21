@@ -26,8 +26,9 @@ If you notice the task drifting from the goal, or a guardrail blocking the task,
 2. The same files in the package or directory the ticket points at (monorepos: the nearest `package.json` / `pyproject.toml` / `go.mod` / `Cargo.toml` upward from the target path).
 3. Root manifests and lockfiles (`package.json`, `pnpm-workspace.yaml`, `turbo.json`, `nx.json`, `Makefile`, `justfile`, `pyproject.toml`), and `.github/workflows/*` or other CI config for the real check commands.
 4. Feature flag infrastructure: grep for the flag mechanism named in the docs, or for common ones (`featureFlags`, `isEnabled(`, `unleash`, `launchdarkly`, `posthog`, `flipper`, `config.flags`). Find one existing usage to cite as the example.
-5. How the app runs: dev/start scripts, docker-compose, `.env.example`, health endpoints, e2e configs (`playwright.config.*`, `cypress.config.*`), and any `.worktreeinclude`.
-6. Stacked PR tooling: `gh extension list` for `gh-stack`, `.git/config` or docs mentioning `gh stack`, Graphite (`gt`), git-spice, or a branch naming rule.
+5. Auto-fix: the formatter's write mode and the linter's fix flag (`oxfmt`, `prettier --write`, `eslint --fix`, `oxlint --fix`, `ruff --fix`, `gofmt -w`, `cargo fmt`), and the `fix` scripts in `package.json` and `turbo.json`. Check that the command accepts file paths: the implementer runs it on the touched files only.
+6. How the app runs: dev/start scripts, docker-compose, `.env.example`, health endpoints, e2e configs (`playwright.config.*`, `cypress.config.*`), and any `.worktreeinclude`.
+7. Stacked PR tooling: `gh extension list` for `gh-stack`, `.git/config` or docs mentioning `gh stack`, Graphite (`gt`), git-spice, or a branch naming rule.
 
 If a package's docs contradict the root docs, the package wins for that package; say so.
 
@@ -39,6 +40,7 @@ Sources read: <paths>
 
 Setup:        <command to install deps in a fresh worktree, or "none needed">
 Fast checks:  lint: <cmd> | typecheck: <cmd> | unit (scoped): <cmd pattern for one package/file> | format: <cmd>
+Auto-fix:     format: <write-mode command taking file paths> | lint: <fix command taking file paths> | "none"; say which package-level `fix` scripts exist, and that they touch the whole package
 Affected checks: <commands scoped to packages changed since a base ref: pnpm --filter "...[<base>]", turbo --filter=...[<base>], nx affected --base=<base>, ...> | "not supported: use Fast checks per changed package"
 Full checks:  <exact commands CI runs, in order>
 Run:          <command to start the app/service locally for a smoke test, readiness signal, required env or services> | "not documented"

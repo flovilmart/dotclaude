@@ -47,7 +47,8 @@ export const SCHEMA = {
   plan_approval: {type: string, choices: [human auto]}
   reviewers: {type: list}
   auto_merge: {type: bool}
-  max_slice_lines: {type: int}
+  slice_target_lines: {type: int}
+  lane: {type: string, choices: [lean full]}
   merge_method: {type: string, choices: [squash merge rebase]}
   smoke_test: {type: string, choices: [auto always never]}
   verify_scope: {type: string, choices: [affected full]}
@@ -57,6 +58,9 @@ export const SCHEMA = {
   slice_branch_pattern: {type: string}
   comment_marker: {type: string}
 }
+
+# Keys that changed name: a config with the old name loads, and the value moves to the new name
+export const RENAMED = {max_slice_lines: slice_target_lines}
 
 # Keys the workflow no longer reads: a config that still has them loads, with a warning
 export const REMOVED = {
@@ -94,12 +98,23 @@ export def validate [cfg: record] {
   $unknown | append $missing | append $typed
 }
 
-# Empty values dropped, `~` expanded in repo paths, a comma-separated `reviewers` (old format) split
+# A config with the old names of RENAMED keys, moved to the new names (an explicit new name wins)
+def rename-old-keys [] {
+  let cfg = $in
+  $RENAMED | transpose old new | reduce --fold $cfg {|r, acc|
+    if $r.old not-in ($acc | columns) { return $acc }
+    let rest = ($acc | reject $r.old)
+    if $r.new in ($rest | columns) { $rest } else { $rest | insert $r.new ($acc | get $r.old) }
+  }
+}
+
+# Empty values dropped, old key names renamed, `~` expanded in repo paths, a comma-separated `reviewers` (old format) split
 export def normalize [raw: record] {
   $raw
   | transpose key value
   | where {|kv| $kv.value != null and $kv.value != "" }
   | reduce --fold {} {|kv, acc| $acc | upsert $kv.key $kv.value }
+  | rename-old-keys
   | if "reviewers" in ($in | columns) and (kind $in.reviewers) == "string" {
       update reviewers {|c| $c.reviewers | split row "," | each {|r| $r | str trim } | where {|r| $r != "" } }
     } else { $in }

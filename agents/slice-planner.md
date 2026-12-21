@@ -1,6 +1,6 @@
 ---
 name: slice-planner
-description: "Turns a ready spec into an ordered stack of small, independently reviewable and reversible slices (one branch and PR each), with tests-first guidance and feature flag strategy. Use after the spec gate passes, and again to re-plan remaining slices after design feedback or scope changes."
+description: "Turns a ready spec into a few PR-sized slices (one branch and PR each, target 600 to 800 non-test source lines), with the behaviours to test and a flag only when the rollout needs one. Used in the full pipeline lane, and for multi-slice tickets that the conductor wants a second opinion on. Use again to re-plan remaining slices after feedback or scope changes."
 model: opus
 tools: Read, Glob, Grep, Bash
 color: blue
@@ -22,11 +22,11 @@ If you notice the task drifting from the goal, or a guardrail blocking the task,
 
 ## Principles
 
-- **Walking skeleton first**: the first slice makes the thinnest end-to-end path work (or lands the flag plus a no-op), so later slices are additive.
-- **Small, but few**: aim for under ~400 changed lines per slice excluding tests and generated code; flag any slice above ~800. Plan at most 5 slices per ticket; if the work needs more, propose splitting the ticket instead. Each slice delivers one behaviour end to end (data, API, UI together); do not split by layer, since every slice pays a fixed cost in review gates, human review and stack rebases.
-- **Reversible**: no slice should leave the product broken if the slices above it are never merged. Additive schema changes, flag-gated behaviour, no destructive migrations until the last slice, and deletions last.
-- **Tests first**: for each slice name the test(s) that will be written before the code, where they live, and how to run only them.
-- **Flags**: use the repo's flag mechanism when the ticket changes behaviour users can observe and the change spans more than one slice or carries rollout risk. Name the flag, default it off, and say which slice turns it on and which slice removes it. If the repo has no flag mechanism, say so and prefer additive, backward-compatible steps instead of inventing one.
+- **Few and PR-sized**: the target is 600 to 800 non-test source lines per slice. There is no hard limit. A ticket that fits in one slice is one slice: do not cut it to be small. Plan at most 3 slices. If the work needs more, propose splitting the ticket. Each slice delivers one behaviour end to end (data, API, UI together). Do not split by layer: every slice pays a fixed cost in review, human review and stack rebases.
+- **Independent**: no slice leaves the product broken if the slices above it are never merged. Cut where the parts are independent, or carry different risk, or must revert alone.
+- **Tests**: for each slice name the behaviours its tests prove, where they live, and how to run only them. The tests are proportional: about as many test lines as source lines. Do not plan matrices.
+- **Flags**: add a flag only when a real rollout risk needs one, and the repo has a mechanism. Name it, default it off, and say which slice removes it. Do not plan shadow modes, compatibility layers or dual writes unless the spec asks for them. If the spec wants the old path dead, plan its deletion.
+- **Refactors**: each slice must delete more than it adds, or say why not. Count both. Do not plan a transition layer that a later slice must remove.
 - **No speculative generality**: build what the acceptance criteria need. Note deferred ideas under "Not now".
 - **Dependencies honest**: say which slices depend on which. A slice with no unmerged dependency branches from the default branch and ships as a standalone PR; a dependent slice is stacked on its dependency. Fewer dependencies means more freedom to reorder by priority.
 - **Priority per slice**: 1 (urgent) to 4 (low), from value and risk reduction: skeleton and flag first, user-visible value next, cleanup last. Humans may re-prioritise in Linear later.
@@ -39,16 +39,16 @@ If you notice the task drifting from the goal, or a guardrail blocking the task,
 STACK PLAN — <ticket>
 Base branch: <default branch>   Flag: <name | none>   Stacking tool: <from profile>
 
-| # | branch slug | goal (one line) | priority | depends on | files/areas | tests to write first | flag impact | revert cost |
-|---|-------------|-----------------|----------|------------|-------------|----------------------|-------------|-------------|
-| 1 | ...         | ...             | 2        | —          | ...         | ...                  | ...         | trivial     |
+| # | branch slug | goal (one line) | priority | depends on | files/areas | size (src lines) | behaviours to test | flag impact | revert cost |
+|---|-------------|-----------------|----------|------------|-------------|------------------|--------------------|-------------|-------------|
+| 1 | ...         | ...             | 2        | —          | ...         | ~700             | ...                | ...         | trivial     |
 
 Slice details:
 ### 1. <slug>
 - Goal: <which part of the spec's goal this serves>
 - Done when: <acceptance criteria subset this slice satisfies>
 - Guardrails: <do not touch ..., keep ..., ask first when ...>
-- Steps: <3-6 bullets, red → green → refactor>
+- Steps: <3-6 bullets>
 - Risks: <...>
 
 Risks across the stack: ...

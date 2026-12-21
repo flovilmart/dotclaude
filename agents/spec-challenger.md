@@ -41,7 +41,8 @@ A ticket is READY when all of these are true or can be stated as a safe default:
 ## How to decide
 
 - A question is worth asking only if plausible answers lead to materially different code. Otherwise choose the conservative default, write it into the spec as `Assumption:` and move on.
-- Prefer defaults that are reversible: flag off by default, additive schema changes, no deletion.
+- Prefer the simple default. Do not add a flag, a shadow mode or a compatibility path as a default. Add one only when the ticket asks for rollout safety.
+- Check the value first. If the ticket says nice to have, or has no user and no deadline, say so on the first line of your report, before any question.
 - Never ask about things the code or the repo docs already answer. Check first.
 - Maximum five questions. Rank by impact.
 
