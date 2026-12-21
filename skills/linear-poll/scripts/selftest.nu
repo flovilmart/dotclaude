@@ -212,7 +212,7 @@ def main [] {
   } | to json | save $"($tmp)/fixtures.json"
   let watch = $"($skill_dir)/watch.nu"
   let wstate = $"($tmp)/wstate"
-  let run = {|| with-env {PATH: ($env.PATH | prepend $bin), FAKE_AGENTS: $agents} { ^nu $watch --once --config $wcfg --fixtures $"($tmp)/fixtures.json" --state-dir $wstate | lines } }
+  let run = {|| with-env {PATH: ($env.PATH | prepend $bin), FAKE_AGENTS: $agents, AW_HARNESS: "claude"} { ^nu $watch --once --config $wcfg --fixtures $"($tmp)/fixtures.json" --state-dir $wstate | lines } }
   let out1 = (do $run)
   assert-eq ($out1 | length) 2 "first run: two events"
   assert-eq ($out1.0 | str starts-with "info: dispatched DEMO-1 (demo-wt") true "a new ticket is dispatched into a worktree"
