@@ -35,6 +35,7 @@ gh-pr-status-cache*
 jobs*
 /agent-workflow/
 settings.automode.local.json
+guard.local.json
 .claude
 .CLAUDE_JOB_DIR
 # nushell `mktemp` without --tmpdir writes here
