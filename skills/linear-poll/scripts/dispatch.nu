@@ -1,7 +1,10 @@
 #!/usr/bin/env nu
 # dispatch.nu <repo-path> <ticket-id> <branch> [--title <linear title>] [--dispatcher <session-name>]
 #             [--permission-mode auto] [--model <alias>] [--skill ticket-workflow]
-#             [--harness auto|claude|pi]
+#             [--harness auto|claude|pi] [--instruction <text>]
+#
+# --instruction is appended to the first prompt, after the skill invocation, as an
+# instruction from the owner for this run.
 #
 # --harness picks the agent CLI for the coordinator. `auto` (default; env AW_HARNESS
 # overrides) follows the caller: inside pi (PI_CODING_AGENT set) -> pi, else claude.
@@ -34,10 +37,14 @@ def resolve-harness [requested: string] {
   }
 }
 
+def with-instruction [prompt: string, instruction: string] {
+  if ($instruction | str trim) == "" { $prompt } else { $"($prompt)\n\nInstruction from the owner for this run:\n($instruction | str trim)" }
+}
+
 # pi has no --bg: open an interactive pi session in a Rex tab or a tmux window.
-def dispatch-pi [wt: string, ticket: string, branch: string, name: string, skill: string, dispatcher: string, model: string] {
+def dispatch-pi [wt: string, ticket: string, branch: string, name: string, skill: string, dispatcher: string, model: string, instruction: string] {
   let agent_file = ($env.HOME | path join ".pi/agent/agents/ticket-coordinator.md")
-  let prompt = ($"/skill:($skill) ($ticket) ($dispatcher)" | str trim)
+  let prompt = (with-instruction ($"/skill:($skill) ($ticket) ($dispatcher)" | str trim) $instruction)
   mut args = ["pi" "--name" $name "--append-system-prompt" $agent_file]
   if $model != "" { $args = ($args | append ["--model" $model]) }
   $args = ($args | append [$prompt])
@@ -75,6 +82,7 @@ def main [
   --model: string = ""
   --skill: string = "ticket-workflow"
   --harness: string = "auto"
+  --instruction: string = ""
 ] {
   let harness = (resolve-harness $harness)
   if "CLAUDECODE" in $env { hide-env CLAUDECODE }
@@ -86,10 +94,10 @@ def main [
 
   let name = (session-name $ticket $title)
   if $harness == "pi" {
-    dispatch-pi $wt $ticket $branch $name $skill $dispatcher $model
+    dispatch-pi $wt $ticket $branch $name $skill $dispatcher $model $instruction
     return
   }
-  let prompt = ($"/($skill) ($ticket) ($dispatcher)" | str trim)
+  let prompt = (with-instruction ($"/($skill) ($ticket) ($dispatcher)" | str trim) $instruction)
   mut args = ["--name" $name "--agent" "ticket-coordinator" "--permission-mode" $permission_mode]
   if $model != "" { $args = ($args | append ["--model" $model]) }
 
