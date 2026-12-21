@@ -4,7 +4,7 @@
 # The Linear poll without the model. Every watch_interval seconds (default 60),
 # during watch_hours on watch_days: one Linear query for my open issues (plus
 # one for the comments the rules need), PRs every second cycle, then the rules
-# in rules.nu decide, and this script acts:
+# in rules.nu reconcile, and this script acts:
 #   - dispatches new tickets and restarts stopped coordinators itself
 #     (dispatch.nu, resume.nu), redispatches or stalls dead ones (Linear comment, label)
 #   - prints one line per event that needs the model or the human, and appends it to
@@ -105,8 +105,24 @@ def dispatch [cfg, a] {
   }
 }
 
+def linear-comment [key: string, fixtures, issue_id: string, body: string] {
+  if $fixtures != null {
+    if ((open $fixtures).linear_fail? | default false) { error make { msg: "fixtures linear_fail" } }
+    return
+  }
+  linear comment $key $issue_id $body
+}
+
+def linear-add-label [key: string, fixtures, issue_id: string, team_key: string, label: string] {
+  if $fixtures != null {
+    if ((open $fixtures).linear_fail? | default false) { error make { msg: "fixtures linear_fail" } }
+    return
+  }
+  linear add-label $key $issue_id $team_key $label
+}
+
 # Run one action; returns {lines, cool} where cool marks the ticket for cooldown
-def execute [cfg, key, a] {
+def execute [cfg, key, fixtures, a] {
   let dir = ($env.CURRENT_FILE | path dirname)
   let marker = $cfg.comment_marker
   match $a.type {
@@ -134,13 +150,29 @@ def execute [cfg, key, a] {
     }
     "redispatch" => {
       let line = (dispatch $cfg $a)
-      linear comment $key $a.issueId $"($marker) · ($a.ticket) · redispatched \(($a.n)/($a.max)\)"
-      {lines: [($line | str replace "dispatched" $"redispatched \(($a.n)/($a.max)\)")], cool: true}
+      let base = [($line | str replace "dispatched" $"redispatched \(($a.n)/($a.max)\)")]
+      let err = (try {
+        linear-comment $key $fixtures $a.issueId $"($marker) · ($a.ticket) · redispatched \(($a.n)/($a.max)\)"
+        null
+      } catch {|e| $e.msg })
+      let lines = if $err == null { $base } else { $base | append $"tell: redispatch ($a.ticket) comment failed: ($err)" }
+      {lines: $lines, cool: true}
     }
     "stall" => {
-      linear add-label $key $a.issueId $cfg.team_key $cfg.stalled_label
-      linear comment $key $a.issueId $"($marker) · ($a.ticket) · stalled: coordinator died ($a.max) times; needs a human \(claude logs ($a.ticket)\)"
-      {lines: [$"tell: ($a.ticket) stalled: its coordinator died ($a.max) times \(claude logs ($a.ticket)\)"], cool: true}
+      let label_err = (try {
+        linear-add-label $key $fixtures $a.issueId $cfg.team_key $cfg.stalled_label
+        null
+      } catch {|e| $e.msg })
+      let comment_err = (try {
+        linear-comment $key $fixtures $a.issueId $"($marker) · ($a.ticket) · stalled: coordinator died ($a.max) times; needs a human \(claude logs ($a.ticket)\)"
+        null
+      } catch {|e| $e.msg })
+      let lines = (
+        (if $label_err == null { [] } else { [$"tell: stall ($a.ticket) label failed: ($label_err)"] })
+        | append (if $comment_err == null { [] } else { [$"tell: stall ($a.ticket) comment failed: ($comment_err)"] })
+        | append [$"tell: ($a.ticket) stalled: its coordinator died ($a.max) times \(claude logs ($a.ticket)\)"]
+      )
+      {lines: $lines, cool: true}
     }
   }
 }
@@ -154,7 +186,7 @@ def cycle [cfg, key: string, fixtures, dry: bool, dir: string, state, with_prs: 
   let issues = ($data.issues | each {|i|
     if $i.identifier in $targets { $i | upsert comments ($by_issue | get --optional $i.identifier | default []) } else { $i }
   })
-  let r = (decide $cfg $now $issues $data.sessions $data.prs $state)
+  let r = (reconcile $cfg $now $issues $data.sessions $data.prs $state)
   # PRs are swept every second cycle; in between, the last sweep's open PRs still say what waits
   let open_prs = (if $with_prs { $data.prs | where state == "open" } else { $state.openPrs? | default [] })
 
@@ -163,21 +195,45 @@ def cycle [cfg, key: string, fixtures, dry: bool, dir: string, state, with_prs: 
     return $state
   }
 
-  let results = ($r.actions | each {|a|
-    try { execute $cfg $key $a } catch {|e|
-      {lines: [$"tell: ($a.type) ($a.ticket) failed: ($e.msg)"], cool: true}
-    } | insert ticket $a.ticket | insert type $a.type
-  })
-  for res in $results {
-    for line in $res.lines { emit $dir $line }
-    if $res.lines == [] { log-line $dir $"($res.type) ($res.ticket)" }
-  }
   let until = (($now + $COOLDOWN) | format date "%Y-%m-%dT%H:%M:%S%z")
-  let cooldown = ($results | where cool | reduce --fold $r.state.cooldown {|res, acc| $acc | upsert $res.ticket $until })
+  mut memo = $state
+  mut cooled = []
+  for a in $r.actions {
+    if ($a.pre? != null) {
+      $memo = (apply-memo $memo $a.pre)
+      save-state $dir $memo
+    }
+    let fk = $"($a.type) ($a.ticket)"
+    let res = (try { {ok: (execute $cfg $key $fixtures $a)} } catch {|e| {err: $e.msg} })
+    if "ok" in $res {
+      for line in $res.ok.lines { emit $dir $line }
+      if $res.ok.lines == [] { log-line $dir $"($a.type) ($a.ticket)" }
+      if ($a.memo? != null) { $memo = (apply-memo $memo $a.memo) }
+      if $fk in ($memo.failures? | default {}) {
+        $memo = (apply-memo $memo {failures: ({} | upsert $fk null)})
+      }
+      if $res.ok.cool {
+        $cooled = ($cooled | append $a.ticket)
+        $memo = (apply-memo $memo {cooldown: ({} | upsert $a.ticket $until)})
+      }
+      # saved now, not at the end of the cycle: a crash must not repeat a delivered action
+      save-state $dir $memo
+    } else {
+      let count = (($memo.failures? | default {} | get --optional $fk | default 0) + 1)
+      $memo = (apply-memo $memo {failures: ({} | upsert $fk $count)})
+      let line = $"tell: ($a.type) ($a.ticket) failed: ($res.err)"
+      if $count == 1 or ($count mod 10) == 0 { emit $dir $line } else { log-line $dir $line }
+    }
+  }
+  $memo = (apply-memo $memo $r.settled)
+  if not ($cooled | is-empty) {
+    let cool_patch = ($cooled | reduce --fold {} {|t, acc| $acc | upsert $t $until })
+    $memo = (apply-memo $memo {cooldown: $cool_patch})
+  }
   save-json $dir waiting.json {at: ($now | format date "%Y-%m-%dT%H:%M:%S%z"), tickets: (ticket-waits $cfg $issues $open_prs)}
-  $r.state
+  $memo
   | upsert openPrs $open_prs
-  | upsert cooldown $cooldown
+  | upsert cooldown ($memo.cooldown? | default {})
   | upsert lastRun ($now | format date "%Y-%m-%dT%H:%M:%S%z")
   | upsert lastPrSweep (if $with_prs { $now | date to-timezone UTC | format date "%Y-%m-%dT%H:%M:%SZ" } else { $since })
 }

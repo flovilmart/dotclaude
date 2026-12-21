@@ -26,6 +26,11 @@ def pr [n: int, ticket: string, extra: record = {}] {
 
 def types [actions: list] { $actions | each {|a| $"($a.type) ($a.ticket)" } }
 def live [ticket: string] { [{name: $ticket, pid: 1, state: "idle"}] }
+# Apply settled and every action's pre/memo patches as if all actions succeeded.
+def applied [memo: record, res: record] {
+  let after = ($res.actions | reduce --fold $memo {|a, acc| apply-memo (apply-memo $acc $a.pre?) $a.memo? })
+  apply-memo $after $res.settled
+}
 
 def plan-question [] { {body: "🤖 agent-workflow · DEMO-6 · Plan for approval\n...", createdAt: "2026-10-02T00:00:00.000Z"} }
 def waiting-plan [comments: list] { issue DEMO-6 {state: "In Progress", labels: [needs-plan-approval], comments: $comments} }
@@ -33,7 +38,7 @@ def approve [] { {body: "approve", createdAt: "2026-10-02T01:00:00.000Z"} }
 
 @test
 def "new tickets go by priority within capacity and none-priority last" [] {
-  let r = (decide (cfg) (now) [
+  let r = (reconcile (cfg) (now) [
     (issue DEMO-1 {priority: 3}) (issue DEMO-2 {priority: 1}) (issue DEMO-3 {priority: 0})
   ] [{name: "DEMO-9", pid: 9, state: "working"}] [] {})
   assert equal (types $r.actions) ["dispatch DEMO-2" "dispatch DEMO-1" "queued DEMO-3"]
@@ -42,13 +47,13 @@ def "new tickets go by priority within capacity and none-priority last" [] {
 @test
 def "a coordinator named with its ticket and title counts for that ticket and a new one gets the title" [] {
   let titled = [{name: "DEMO-1 · Fix the login", pid: 1, state: "idle"}]
-  let r = (decide (cfg) (now) [(issue DEMO-1) (issue DEMO-2 {title: "Ship it"})] $titled [] {})
+  let r = (reconcile (cfg) (now) [(issue DEMO-1) (issue DEMO-2 {title: "Ship it"})] $titled [] {})
   assert equal ($r.actions | select type ticket title) [{type: dispatch, ticket: "DEMO-2", title: "Ship it"}]
 }
 
 @test
 def "sub-issues of a coordinator and needs-spec or next-cycle tickets are not dispatched" [] {
-  let r = (decide (cfg) (now) [
+  let r = (reconcile (cfg) (now) [
     (issue DEMO-5 {parent: "DEMO-9"}) (issue DEMO-6 {labels: [needs-spec]}) (issue DEMO-7 {cycle: {isActive: false, isNext: true}})
   ] (live DEMO-9) [] {})
   assert equal $r.actions []
@@ -56,7 +61,7 @@ def "sub-issues of a coordinator and needs-spec or next-cycle tickets are not di
 
 @test
 def "a stopped coordinator of a Todo ticket is restarted" [] {
-  let r = (decide (cfg) (now) [(issue DEMO-4)] [{name: "DEMO-4", pid: null, state: "done"}] [] {})
+  let r = (reconcile (cfg) (now) [(issue DEMO-4)] [{name: "DEMO-4", pid: null, state: "done"}] [] {})
   assert equal ($r.actions.0 | select type msg) {type: wake, msg: "/ticket-workflow DEMO-4 dispatcher"}
 }
 
@@ -64,21 +69,23 @@ def "a stopped coordinator of a Todo ticket is restarted" [] {
 def "a ticket with a skip label is never dispatched or restarted or redispatched" [] {
   let scfg = ((cfg) | upsert skip_labels [Vanta])
   let todo = (issue DEMO-20 {labels: [Vanta]})
-  assert equal (decide $scfg (now) [$todo] [] [] {} | get actions) []
-  assert equal (decide $scfg (now) [$todo] [{name: "DEMO-20", pid: null, state: "done"}] [] {} | get actions) []
+  assert equal (reconcile $scfg (now) [$todo] [] [] {} | get actions) []
+  assert equal (reconcile $scfg (now) [$todo] [{name: "DEMO-20", pid: null, state: "done"}] [] {} | get actions) []
   let gone = (issue DEMO-21 {state: "In Progress", labels: [Vanta], comments: []})
   assert equal (comment-targets $scfg [$gone] [] {}) []
-  assert equal (decide $scfg (now) [$gone] [] [] {} | get actions) []
-  assert equal (decide (cfg) (now) [$todo] [] [] {} | get actions | types $in) ["dispatch DEMO-20"]
+  assert equal (reconcile $scfg (now) [$gone] [] [] {} | get actions) []
+  assert equal (reconcile (cfg) (now) [$todo] [] [] {} | get actions | types $in) ["dispatch DEMO-20"]
 }
 
 @test
 def "a ticket in cooldown gets no action until the cooldown ends" [] {
-  let cooling = (decide (cfg) (now) [(issue DEMO-1)] [] [] {cooldown: {"DEMO-1": "2026-10-17T12:05:00Z"}})
+  let m0 = {cooldown: {"DEMO-1": "2026-10-17T12:05:00Z"}}
+  let cooling = (reconcile (cfg) (now) [(issue DEMO-1)] [] [] $m0)
   assert equal $cooling.actions []
-  let later = (decide (cfg) ((now) + 10min) [(issue DEMO-1)] [] [] $cooling.state)
+  let m1 = (applied $m0 $cooling)
+  let later = (reconcile (cfg) ((now) + 10min) [(issue DEMO-1)] [] [] $m1)
   assert equal (types $later.actions) ["dispatch DEMO-1"]
-  assert equal $later.state.cooldown {}
+  assert equal (applied $m1 $later | get cooldown) {}
 }
 
 @test
@@ -88,26 +95,27 @@ def "comments are fetched only where the rules need them" [] {
 
 @test
 def "an unanswered plan wakes nobody" [] {
-  assert equal (decide (cfg) (now) [(waiting-plan [(plan-question)])] (live DEMO-6) [] {} | get actions) []
+  assert equal (reconcile (cfg) (now) [(waiting-plan [(plan-question)])] (live DEMO-6) [] {} | get actions) []
 }
 
 @test
 def "an answered plan wakes its coordinator once" [] {
-  let first = (decide (cfg) (now) [(waiting-plan [(plan-question) (approve)])] (live DEMO-6) [] {})
+  let first = (reconcile (cfg) (now) [(waiting-plan [(plan-question) (approve)])] (live DEMO-6) [] {})
   assert equal $first.actions.0.msg "Reply on the plan for DEMO-6: approve or revise, and continue /ticket-workflow"
-  assert equal (decide (cfg) (now) [(waiting-plan [(plan-question) (approve)])] (live DEMO-6) [] $first.state | get actions) []
+  assert equal (reconcile (cfg) (now) [(waiting-plan [(plan-question) (approve)])] (live DEMO-6) [] (applied {} $first) | get actions) []
 }
 
 @test
 def "a plan revised in place waits for a reply newer than the edit" [] {
   let feedback = {body: "merge s2 and s3", createdAt: "2026-10-02T01:00:00.000Z"}
-  let first = (decide (cfg) (now) [(waiting-plan [(plan-question) $feedback])] (live DEMO-6) [] {})
+  let first = (reconcile (cfg) (now) [(waiting-plan [(plan-question) $feedback])] (live DEMO-6) [] {})
   assert equal (types $first.actions) ["wake DEMO-6"]
+  let m1 = (applied {} $first)
   let revised = ((plan-question) | insert editedAt "2026-10-02T02:00:00.000Z")
-  let quiet = (decide (cfg) (now) [(waiting-plan [$revised $feedback])] (live DEMO-6) [] $first.state)
+  let quiet = (reconcile (cfg) (now) [(waiting-plan [$revised $feedback])] (live DEMO-6) [] $m1)
   assert equal $quiet.actions []
   let reply = {body: "approve", createdAt: "2026-10-02T03:00:00.000Z"}
-  let second = (decide (cfg) (now) [(waiting-plan [$revised $feedback $reply])] (live DEMO-6) [] $quiet.state)
+  let second = (reconcile (cfg) (now) [(waiting-plan [$revised $feedback $reply])] (live DEMO-6) [] (applied $m1 $quiet))
   assert equal (types $second.actions) ["wake DEMO-6"]
 }
 
@@ -115,48 +123,48 @@ def "a plan revised in place waits for a reply newer than the edit" [] {
 def "a spec section edited after the questions counts as an answer" [] {
   let q = {body: "🤖 agent-workflow · DEMO-8 · Clarifications needed\n1. ?", createdAt: "2026-10-02T00:00:00.000Z"}
   let edited = (issue DEMO-8 {state: "In Progress", labels: [needs-spec], hasSpec: true, updatedAt: "2026-10-03T00:00:00.000Z", comments: [$q]})
-  assert equal (decide (cfg) (now) [$edited] (live DEMO-8) [] {} | get actions | types $in) ["wake DEMO-8"]
+  assert equal (reconcile (cfg) (now) [$edited] (live DEMO-8) [] {} | get actions | types $in) ["wake DEMO-8"]
 }
 
 @test
 def "PR events go only to tickets with a coordinator" [] {
-  let r = (decide (cfg) (now) [] (live DEMO-6) [(pr 7 DEMO-6 {ci: "fail"}) (pr 8 "") (pr 9 DEMO-99 {ci: "fail"})] {})
+  let r = (reconcile (cfg) (now) [] (live DEMO-6) [(pr 7 DEMO-6 {ci: "fail"}) (pr 8 "") (pr 9 DEMO-99 {ci: "fail"})] {})
   assert equal ($r.actions | select type ticket msg) [{type: wake, ticket: "DEMO-6", msg: "PR #7 (f/demo-6-s1): CI failing"}]
 }
 
 @test
 def "a PR condition is reported once and later changes are activity" [] {
-  let first = (decide (cfg) (now) [] (live DEMO-6) [(pr 7 DEMO-6 {ci: "fail"})] {})
-  let again = (decide (cfg) (now) [] (live DEMO-6) [(pr 7 DEMO-6 {ci: "fail", updatedAt: "t2"})] $first.state)
+  let first = (reconcile (cfg) (now) [] (live DEMO-6) [(pr 7 DEMO-6 {ci: "fail"})] {})
+  let again = (reconcile (cfg) (now) [] (live DEMO-6) [(pr 7 DEMO-6 {ci: "fail", updatedAt: "t2"})] (applied {} $first))
   assert equal $again.actions.0.msg "PR #7: new activity, check comments"
 }
 
 @test
 def "owner validation is reported" [] {
-  let r = (decide (cfg) (now) [] (live DEMO-6) [(pr 7 DEMO-6 {requested: []})] {})
+  let r = (reconcile (cfg) (now) [] (live DEMO-6) [(pr 7 DEMO-6 {requested: []})] {})
   assert equal $r.actions.0.msg "PR #7: out of draft, nobody requested (validated by the owner, or a comment-only review)"
 }
 
 @test
 def "PR events wait unseen while the ticket cools down" [] {
-  let r = (decide (cfg) (now) [] (live DEMO-6) [(pr 7 DEMO-6 {state: "merged", mergedAt: "m"})] {cooldown: {"DEMO-6": "2026-10-17T12:05:00Z"}})
+  let r = (reconcile (cfg) (now) [] (live DEMO-6) [(pr 7 DEMO-6 {state: "merged", mergedAt: "m"})] {cooldown: {"DEMO-6": "2026-10-17T12:05:00Z"}})
   assert equal $r.actions []
-  assert equal $r.state.prs {}
+  assert equal ($r.settled.prs? | default {}) {}
 }
 
 @test
 def "a dead coordinator is redispatched by Linear comment count then stalls" [] {
   let gone = {|n| issue DEMO-10 {state: "In Progress", comments: (1..$n | each {|i| {body: $"🤖 agent-workflow · DEMO-10 · redispatched \(($i)/3\)", createdAt: "2026-10-02T00:00:00.000Z"} })} }
-  assert equal (decide (cfg) (now) [(do $gone 1)] [] [] {} | get actions.0 | select type n) {type: redispatch, n: 2}
-  assert equal (decide (cfg) (now) [(do $gone 3)] [] [] {} | get actions.0.type) "stall"
+  assert equal (reconcile (cfg) (now) [(do $gone 1)] [] [] {} | get actions.0 | select type n) {type: redispatch, n: 2}
+  assert equal (reconcile (cfg) (now) [(do $gone 3)] [] [] {} | get actions.0.type) "stall"
 }
 
 @test
 def "an in-progress sub-issue of a live coordinator is not redispatched" [] {
   let slice = (issue DEMO-14 {state: "In Progress", parent: "DEMO-9", comments: []})
   assert equal (comment-targets (cfg) [$slice] (live DEMO-9) {}) []
-  assert equal (decide (cfg) (now) [$slice] (live DEMO-9) [] {} | get actions) []
-  assert equal (decide (cfg) (now) [$slice] [] [] {} | get actions | types $in) ["redispatch DEMO-14"]
+  assert equal (reconcile (cfg) (now) [$slice] (live DEMO-9) [] {} | get actions) []
+  assert equal (reconcile (cfg) (now) [$slice] [] [] {} | get actions | types $in) ["redispatch DEMO-14"]
 }
 
 @test
@@ -164,9 +172,9 @@ def "the early spec gate runs at most two per cycle and each ticket once" [] {
   let gcfg = ((cfg) | upsert pre_spec_next_cycle true)
   let next = {|id| issue $id {cycle: {isActive: false, isNext: true}, comments: []} }
   let tickets = [(do $next DEMO-11) (do $next DEMO-12) (do $next DEMO-13)]
-  let first = (decide $gcfg (now) $tickets [] [] {})
+  let first = (reconcile $gcfg (now) $tickets [] [] {})
   assert equal (types $first.actions) ["spec-gate DEMO-11" "spec-gate DEMO-12"]
-  assert equal (decide $gcfg (now) $tickets [] [] $first.state | get actions | types $in) ["spec-gate DEMO-13"]
+  assert equal (reconcile $gcfg (now) $tickets [] [] (applied {} $first) | get actions | types $in) ["spec-gate DEMO-13"]
 }
 
 @test
@@ -200,4 +208,59 @@ def "ticket waits keep the most urgent and count sub-issues for their parent" []
     {ticket: DEMO-1, waiting: "needs input", detail: "clarifications on DEMO-9 in Linear"}
     {ticket: DEMO-2, waiting: "draft ready", detail: "https://gh/pr/5"}
   ]
+}
+
+@test
+def "apply-memo merges maps and appends to specGated uniquely" [] {
+  let base = {
+    nudged: {"DEMO-1": "t1"}
+    prs: {"https://gh/pr/1": {conds: [ci-fail], updatedAt: "t1"}}
+    redispatch: {"DEMO-2": 1}
+    cooldown: {"DEMO-3": "2026-10-17T12:05:00Z", "DEMO-4": "2026-10-17T12:15:00Z"}
+    specGated: ["DEMO-5"]
+  }
+  let patch = {
+    nudged: {"DEMO-6": "t2"}
+    prs: {"https://gh/pr/2": {conds: [], updatedAt: "t2"}}
+    redispatch: {"DEMO-2": 2}
+    cooldown: {"DEMO-3": null, "DEMO-7": "2026-10-17T12:20:00Z"}
+    specGated: ["DEMO-5" "DEMO-8"]
+  }
+  assert equal (apply-memo $base $patch) {
+    nudged: {"DEMO-1": "t1", "DEMO-6": "t2"}
+    prs: {"https://gh/pr/1": {conds: [ci-fail], updatedAt: "t1"}, "https://gh/pr/2": {conds: [], updatedAt: "t2"}}
+    redispatch: {"DEMO-2": 2}
+    cooldown: {"DEMO-4": "2026-10-17T12:15:00Z", "DEMO-7": "2026-10-17T12:20:00Z"}
+    specGated: ["DEMO-5" "DEMO-8"]
+  }
+}
+
+@test
+def "answered question carries nudged in action memo and retries until applied" [] {
+  let issues = [(waiting-plan [(plan-question) (approve)])]
+  let first = (reconcile (cfg) (now) $issues (live DEMO-6) [] {})
+  assert equal $first.actions.0.memo {nudged: {"DEMO-6": "2026-10-02T00:00:00.000Z"}}
+  assert equal ($first.settled.nudged? | default {}) {}
+  let retry = (reconcile (cfg) (now) $issues (live DEMO-6) [] (apply-memo {} $first.settled))
+  assert equal (types $retry.actions) ["wake DEMO-6"]
+  let done = (reconcile (cfg) (now) $issues (live DEMO-6) [] (applied {} $first))
+  assert equal $done.actions []
+}
+
+@test
+def "PR wake carries its PRs in action memo while quiet PRs land in settled" [] {
+  let prs = [(pr 7 DEMO-6 {ci: "fail"}) (pr 8 DEMO-6 {ci: "pass", draft: true})]
+  let r = (reconcile (cfg) (now) [] (live DEMO-6) $prs {})
+  assert equal ($r.actions | length) 1
+  assert equal $r.actions.0.memo {prs: {"https://gh/pr/7": {conds: ["ci-fail"], updatedAt: "t1"}}}
+  assert equal $r.settled {prs: {"https://gh/pr/8": {conds: [], updatedAt: "t1"}}}
+}
+
+@test
+def "redispatch takes max of local count and Linear comments" [] {
+  let gone = (issue DEMO-10 {state: "In Progress", comments: []})
+  let r1 = (reconcile (cfg) (now) [$gone] [] [] {redispatch: {"DEMO-10": 2}})
+  assert equal ($r1.actions.0 | select type n pre) {type: redispatch, n: 3, pre: {redispatch: {"DEMO-10": 3}}}
+  let r2 = (reconcile (cfg) (now) [$gone] [] [] {redispatch: {"DEMO-10": 3}})
+  assert equal $r2.actions.0.type "stall"
 }

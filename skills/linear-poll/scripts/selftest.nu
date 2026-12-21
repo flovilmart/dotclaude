@@ -209,8 +209,8 @@ def main [] {
     "#!/bin/sh"
     "case \"$1\" in"
     "  agents) cat \"$FAKE_AGENTS\" ;;"
-    "  --bg) echo \"backgrounded · fake1234 · $3\" ;;"
-    "  --resume) echo resumed ;;"
+    "  --bg) if [ -n \"$FAKE_FAIL_BG\" ]; then echo \"bg boom\" >&2; exit 1; fi; echo \"backgrounded · fake1234 · $3\" ;;"
+    "  --resume) if [ -n \"$FAKE_FAIL_RESUME\" ]; then echo \"resume boom\" >&2; exit 1; fi; echo resumed ;;"
     "esac"
   ] | str join "\n" | save $"($bin)/claude"
   ^chmod +x $"($bin)/claude"
@@ -247,6 +247,74 @@ def main [] {
   assert-eq $locked_out [$"tell: another watcher is already running \(pid ($nu.pid)\); this one exits"] "held watch.lock makes watch.nu --once report another watcher running"
   assert-eq ($"($wstate2)/watch-state.json" | path exists) false "held watch.lock prevents running a cycle"
   assert-eq ($"($wstate2)/watch.lock" | path exists) true "held watch.lock is left intact"
+
+  # failing claude --bg on a new ticket: emits failure, sets no cooldown, next run dispatches
+  let no_agents = $"($tmp)/no-agents.json"
+  "[]" | save $no_agents
+  let fix_fail = $"($tmp)/fix-fail-dispatch.json"
+  {issues: [(issue DEMO-1)], comments: {}, sessions: [], prs: []} | to json | save $fix_fail
+  let ws_fail = $"($tmp)/wstate-fail"
+  let fail_out1 = (with-env {PATH: ($env.PATH | prepend $bin), FAKE_AGENTS: $no_agents, FAKE_FAIL_BG: "1", AW_HARNESS: "claude", AW_LOCK_DIR: $wlocks} {
+    ^nu $watch --once --config $wcfg --fixtures $fix_fail --state-dir $ws_fail err> /dev/null | lines
+  })
+  assert-eq ($fail_out1.0 | str starts-with "tell: dispatch DEMO-1 failed:") true "failing claude --bg emits tell: dispatch DEMO-1 failed"
+  assert-eq (open $"($ws_fail)/watch-state.json" | get cooldown | columns) [] "failed dispatch sets no cooldown"
+  let fail_out2 = (with-env {PATH: ($env.PATH | prepend $bin), FAKE_AGENTS: $no_agents, AW_HARNESS: "claude", AW_LOCK_DIR: $wlocks} {
+    ^nu $watch --once --config $wcfg --fixtures $fix_fail --state-dir $ws_fail | lines
+  })
+  assert-eq ($fail_out2.0 | str starts-with "info: dispatched DEMO-1 (demo-wt") true "next run retries and dispatches DEMO-1"
+
+  # failing wake leaves nudged unset and next run delivers it
+  let exited_agents = $"($tmp)/exited-agents.json"
+  '[{"kind":"background","name":"DEMO-6","id":"s6","state":"done","pid":null,"sessionId":"sess-6","cwd":"/tmp"}]' | save $exited_agents
+  let fix_wake = $"($tmp)/fix-fail-wake.json"
+  {
+    issues: [$waiting]
+    comments: {"DEMO-6": [$q {body: "approve", createdAt: "2026-10-02T01:00:00.000Z"}]}
+    sessions: [{name: "DEMO-6", pid: null, state: "done"}]
+    prs: []
+  } | to json | save $fix_wake
+  let ws_wake = $"($tmp)/wstate-wake"
+  let wake_out1 = (with-env {PATH: ($env.PATH | prepend $bin), FAKE_AGENTS: $exited_agents, FAKE_FAIL_RESUME: "1", AW_HARNESS: "claude", AW_LOCK_DIR: $wlocks} {
+    ^nu $watch --once --config $wcfg --fixtures $fix_wake --state-dir $ws_wake err> /dev/null | lines
+  })
+  assert-eq ($wake_out1.0 | str starts-with "tell: wake DEMO-6 failed:") true "failing wake emits tell: wake DEMO-6 failed"
+  assert-eq (open $"($ws_wake)/watch-state.json" | get nudged? | default {}) {} "failed wake leaves nudged unset"
+  let wake_out2 = (with-env {PATH: ($env.PATH | prepend $bin), FAKE_AGENTS: $exited_agents, AW_HARNESS: "claude", AW_LOCK_DIR: $wlocks} {
+    ^nu $watch --once --config $wcfg --fixtures $fix_wake --state-dir $ws_wake | lines
+  })
+  assert-eq ($wake_out2.0 | str starts-with "info: restarted DEMO-6 with: Reply on the plan for DEMO-6") true "next run delivers the failed wake"
+  assert-eq (open $"($ws_wake)/watch-state.json" | get nudged.DEMO-6) "2026-10-02T00:00:00.000Z" "delivered wake records nudged"
+
+  # linear_fail: true on In Progress ticket with no session: local redispatch 1,2,3 then stall
+  let fix_rd = $"($tmp)/fix-redispatch.json"
+  {
+    issues: [(issue DEMO-10 {state: "In Progress"})]
+    comments: {"DEMO-10": []}
+    sessions: []
+    prs: []
+    linear_fail: true
+  } | to json | save $fix_rd
+  let ws_rd = $"($tmp)/wstate-redispatch"
+  let run_rd = {|| with-env {PATH: ($env.PATH | prepend $bin), FAKE_AGENTS: $no_agents, AW_HARNESS: "claude", AW_LOCK_DIR: $wlocks} {
+    ^nu $watch --once --config $wcfg --fixtures $fix_rd --state-dir $ws_rd | lines
+  } }
+  let clear_cool = {|| let p = $"($ws_rd)/watch-state.json"; open $p | upsert cooldown {} | to json | save --force $p }
+  let rd1 = (do $run_rd)
+  assert-eq ($rd1 | any {|l| $l starts-with "info: redispatched (1/3) DEMO-10" }) true "redispatch 1 dispatches despite failing Linear comment"
+  assert-eq ($rd1 | any {|l| $l starts-with "tell: redispatch DEMO-10 comment failed:" }) true "redispatch 1 reports failed comment as tell:"
+  assert-eq (open $"($ws_rd)/watch-state.json" | get redispatch.DEMO-10) 1 "redispatch 1 recorded locally"
+  do $clear_cool
+  let rd2 = (do $run_rd)
+  assert-eq (open $"($ws_rd)/watch-state.json" | get redispatch.DEMO-10) 2 "redispatch 2 recorded locally"
+  do $clear_cool
+  let rd3 = (do $run_rd)
+  assert-eq (open $"($ws_rd)/watch-state.json" | get redispatch.DEMO-10) 3 "redispatch 3 recorded locally"
+  do $clear_cool
+  let rd4 = (do $run_rd)
+  assert-eq ($rd4 | any {|l| $l starts-with "tell: DEMO-10 stalled: its coordinator died 3 times" }) true "fourth run emits stall tell:"
+  assert-eq ($rd4 | any {|l| $l starts-with "tell: stall DEMO-10 label failed:" }) true "failed stall label call is reported as tell:"
+  assert-eq (open $"($ws_rd)/watch-state.json" | get cooldown | columns) ["DEMO-10"] "stall counts as handled even when Linear calls fail"
 
   section "follow.nu"
   let follow = $"($skill_dir)/follow.nu"

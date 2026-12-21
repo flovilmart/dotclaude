@@ -1,28 +1,29 @@
 # rules.nu — the poll's rules as pure functions: no network, no Linear, no claude.
 #
 # watch.nu gathers the inputs, calls `comment-targets` to know which issues need
-# their comments fetched, then `decide`, and executes the actions it returns.
+# their comments fetched, then `reconcile`, and executes the actions it returns.
 # selftest.nu feeds it fixtures.
 #
 # Inputs
 #   cfg       config record (config.nu)
 #   now       datetime of this cycle
-#   issues    my open issues: {id identifier title branchName priority createdAt updatedAt
-#             state labels project parent cycle: {isActive isNext} | null hasSpec
+#   issues    DESIRED state (Linear) — my open issues: {id identifier title branchName priority createdAt
+#             updatedAt state labels project parent cycle: {isActive isNext} | null hasSpec
 #             comments: [{body createdAt editedAt?}] | null}   comments only for comment-targets
-#   sessions  rows from sessions.nu: {name pid state ...}; a session belongs to the ticket its name starts with
-#   prs       rows from pr-sweep.nu
-#   state     what earlier cycles already did:
+#   sessions  ACTUAL state — rows from sessions.nu: {name pid state ...}; a session belongs to the ticket its name starts with
+#   prs       DESIRED state (GitHub) — rows from pr-sweep.nu
+#   memo      what earlier cycles already did:
 #             {nudged: {ID: question createdAt}, prs: {url: {conds updatedAt}},
-#              specGated: [ID], cooldown: {ID: datetime string}}
+#              specGated: [ID], redispatch: {ID: count}, cooldown: {ID: datetime string},
+#              failures: {"<type> <ticket>": count}}
 #             cooldown is set by watch.nu after it dispatches or restarts a ticket:
 #             no action for that ticket until then, so a slow start isn't retried every cycle
 #
-# Actions, one record each, `type` first:
+# Actions, one record each, `type` first (optional `pre` applied before execute, `memo` after):
 #   dispatch    ticket title repo branch                new ticket, within capacity
 #   queued      ticket                                  new ticket, over capacity
 #   wake        ticket title repo branch msg            deliver msg: running → send, exited → resume, none → dispatch
-#   redispatch  ticket title issueId repo branch n max  coordinator gone mid-ticket
+#   redispatch  ticket title issueId repo branch n max  coordinator gone mid-ticket (pre: redispatch count)
 #   stall       ticket issueId max                      gone max times: label + comment, tell the human
 #   spec-gate   ticket repo                             early spec gate for next cycle (needs the model)
 
@@ -118,16 +119,42 @@ export def pr-events [row, prev] {
   {msgs: $msgs, seen: {conds: $conds, updatedAt: $row.updatedAt}}
 }
 
-export def decide [cfg, now: datetime, issues: list, sessions: list, prs: list, state] {
-  let state = {
-    nudged: ($state.nudged? | default {})
-    prs: ($state.prs? | default {})
-    specGated: ($state.specGated? | default [])
-    cooldown: ($state.cooldown? | default {})
+# Merge a map patch into base; null values delete keys so pruning is a normal patch.
+def merge-map [base: record, over: record] {
+  $base | merge $over | transpose k v | where {|e| $e.v != null } | reduce --fold {} {|e, acc| $acc | upsert $e.k $e.v }
+}
+
+# Deep-merge a memo patch into memo (maps merge with null deletion; specGated appends uniquely).
+export def apply-memo [memo: record, patch] {
+  if $patch == null { return $memo }
+  let merged = ([nudged prs redispatch cooldown failures] | reduce --fold $memo {|k, acc|
+    let p = ($patch | get --optional $k)
+    if $p == null { $acc } else { $acc | upsert $k (merge-map ($acc | get --optional $k | default {}) $p) }
+  })
+  let gated = ($patch | get --optional specGated)
+  if $gated == null { $merged } else {
+    $merged | upsert specGated (($merged.specGated? | default []) | append $gated | uniq)
+  }
+}
+
+# Reconcile DESIRED state (issues, prs) against ACTUAL state (sessions) and memo (already done).
+# Returns {actions, settled}; each action carries optional pre/memo patches applied by watch.nu.
+export def reconcile [cfg, now: datetime, issues: list, sessions: list, prs: list, memo] {
+  let memo = {
+    nudged: ($memo.nudged? | default {})
+    prs: ($memo.prs? | default {})
+    specGated: ($memo.specGated? | default [])
+    cooldown: ($memo.cooldown? | default {})
+    redispatch: ($memo.redispatch? | default {})
   }
   let marker = $cfg.comment_marker
   let dispatcher = ($cfg.dispatcher_name? | default "dispatcher")
-  let cooling = ($state.cooldown | transpose ticket until | where {|c| (ts $c.until) > $now } | get ticket)
+  let cooling = ($memo.cooldown | transpose ticket until | where {|c| (ts $c.until) > $now } | get ticket)
+  let expired_cool = (
+    $memo.cooldown | transpose ticket until
+    | where {|c| (ts $c.until) <= $now }
+    | reduce --fold {} {|c, acc| $acc | upsert $c.ticket null }
+  )
 
   # 1. New tickets in the current cycle, by priority (Linear 0 = none, sorts last), then age
   let todo = (
@@ -149,45 +176,57 @@ export def decide [cfg, now: datetime, issues: list, sessions: list, prs: list, 
   )
 
   # 2. Human answers to clarifications or to a plan, each question nudged once
-  let answered = (
-    $issues | reduce --fold {actions: [], nudged: $state.nudged} {|i, acc|
+  let answered_actions = (
+    $issues | each {|i|
       let w = (waits $cfg | where {|w| has-label $i $w.label } | get 0?)
-      if $w == null or $i.comments? == null or $i.identifier in $cooling { return $acc }
+      if $w == null or $i.comments? == null or $i.identifier in $cooling { return [] }
       let cs = (comments-of $i)
       let q = ($cs | where {|c| ($c.body | str starts-with $marker) and ($c.body | str contains $w.question) } | last 1 | get 0?)
-      if $q == null { return $acc }
+      if $q == null { return [] }
       let round = (posted-at $q)
       let replied = ($cs | any {|c| (ts $c.createdAt) > (ts $round) and not ($c.body | str starts-with $marker) })
       let spec_edited = ($w.spec and $i.hasSpec and (ts $i.updatedAt) > (ts $round))
-      let already = (($acc.nudged | get --optional $i.identifier) == $round)
-      if not ($replied or $spec_edited) or $already { return $acc }
-      {
-        actions: ($acc.actions | append {type: wake, ticket: $i.identifier, title: $i.title, repo: (repo-of $cfg $i), branch: $i.branchName, msg: ($w.msg | str replace '{ID}' $i.identifier)})
-        nudged: ($acc.nudged | upsert $i.identifier $round)
-      }
-    }
+      let already = (($memo.nudged | get --optional $i.identifier) == $round)
+      if not ($replied or $spec_edited) or $already { return [] }
+      [{
+        type: wake, ticket: $i.identifier, title: $i.title, repo: (repo-of $cfg $i), branch: $i.branchName,
+        msg: ($w.msg | str replace '{ID}' $i.identifier),
+        memo: {nudged: ({} | upsert $i.identifier $round)}
+      }]
+    } | flatten
   )
 
   # 3. PR events for tickets that have a coordinator session, one message per ticket.
   #    A ticket in cooldown keeps its PRs unseen, so their events arrive after it.
   let with_session = ($prs | where {|r| $r.ticket != "" and $r.ticket not-in $cooling and (session-of $sessions $r.ticket) != null })
   let pr_pass = (
-    $with_session | reduce --fold {msgs: {}, seen: $state.prs} {|r, acc|
-      let ev = (pr-events $r ($acc.seen | get --optional $r.url))
-      let prior = ($acc.msgs | get --optional $r.ticket | default [])
-      {
-        msgs: (if ($ev.msgs | is-empty) { $acc.msgs } else { $acc.msgs | upsert $r.ticket ($prior | append $ev.msgs) })
-        seen: ($acc.seen | upsert $r.url $ev.seen)
+    $with_session | reduce --fold {msgs: {}, seen_by_ticket: {}, settled_prs: {}} {|r, acc|
+      let prev = ($memo.prs | get --optional $r.url)
+      let ev = (pr-events $r $prev)
+      if ($ev.msgs | is-empty) {
+        let settled_prs = if $ev.seen != $prev { $acc.settled_prs | upsert $r.url $ev.seen } else { $acc.settled_prs }
+        $acc | upsert settled_prs $settled_prs
+      } else {
+        let prior_msgs = ($acc.msgs | get --optional $r.ticket | default [])
+        let prior_seen = ($acc.seen_by_ticket | get --optional $r.ticket | default {})
+        {
+          msgs: ($acc.msgs | upsert $r.ticket ($prior_msgs | append $ev.msgs))
+          seen_by_ticket: ($acc.seen_by_ticket | upsert $r.ticket ($prior_seen | upsert $r.url $ev.seen))
+          settled_prs: $acc.settled_prs
+        }
       }
     }
   )
   let pr_actions = (
     $pr_pass.msgs | transpose ticket msgs | each {|t|
       let issue = ($issues | where {|i| $i.identifier == $t.ticket } | get 0?)
-      {type: wake, ticket: $t.ticket, title: ($issue.title? | default ""),
-       repo: (if $issue == null { null } else { repo-of $cfg $issue }),
-       branch: ($issue.branchName? | default null),
-       msg: ($t.msgs | str join "; ")}
+      {
+        type: wake, ticket: $t.ticket, title: ($issue.title? | default ""),
+        repo: (if $issue == null { null } else { repo-of $cfg $issue }),
+        branch: ($issue.branchName? | default null),
+        msg: ($t.msgs | str join "; "),
+        memo: {prs: ($pr_pass.seen_by_ticket | get $t.ticket)}
+      }
     }
   )
 
@@ -197,9 +236,15 @@ export def decide [cfg, now: datetime, issues: list, sessions: list, prs: list, 
     $issues
     | where {|i| (stale-candidate $cfg $i $sessions) and $i.comments? != null and $i.identifier not-in $cooling }
     | each {|i|
-        let n = (comments-of $i | where {|c| $c.body | str starts-with $"($marker) · ($i.identifier) · redispatched" } | length)
+        let n_comments = (comments-of $i | where {|c| $c.body | str starts-with $"($marker) · ($i.identifier) · redispatched" } | length)
+        let n_local = ($memo.redispatch | get --optional $i.identifier | default 0)
+        let n = ([$n_comments $n_local] | math max)
         if $n < $max {
-          {type: redispatch, ticket: $i.identifier, title: $i.title, issueId: $i.id, repo: (repo-of $cfg $i), branch: $i.branchName, n: ($n + 1), max: $max}
+          {
+            type: redispatch, ticket: $i.identifier, title: $i.title, issueId: $i.id,
+            repo: (repo-of $cfg $i), branch: $i.branchName, n: ($n + 1), max: $max,
+            pre: {redispatch: ({} | upsert $i.identifier ($n + 1))}
+          }
         } else {
           {type: stall, ticket: $i.identifier, issueId: $i.id, max: $max}
         }
@@ -209,20 +254,21 @@ export def decide [cfg, now: datetime, issues: list, sessions: list, prs: list, 
   # 5. Early spec gate for next cycle's tickets, at most two per cycle, once each
   let gate = (
     $issues
-    | where {|i| (gate-candidate $cfg $i $state) and $i.comments? != null }
+    | where {|i| (gate-candidate $cfg $i $memo) and $i.comments? != null }
     | where {|i| not (comments-of $i | any {|c| $c.body | str starts-with $"($marker) · ($i.identifier) · Clarifications needed" }) }
     | first 2
   )
-  let gate_actions = ($gate | each {|i| {type: spec-gate, ticket: $i.identifier, repo: (repo-of $cfg $i)} })
+  let gate_actions = ($gate | each {|i|
+    {type: spec-gate, ticket: $i.identifier, repo: (repo-of $cfg $i), memo: {specGated: [$i.identifier]}}
+  })
+
+  mut settled = {}
+  if not ($pr_pass.settled_prs | is-empty) { $settled = ($settled | upsert prs $pr_pass.settled_prs) }
+  if not ($expired_cool | is-empty) { $settled = ($settled | upsert cooldown $expired_cool) }
 
   {
-    actions: ($new_actions | append $answered.actions | append $pr_actions | append $stale_actions | append $gate_actions)
-    state: {
-      nudged: $answered.nudged
-      prs: $pr_pass.seen
-      specGated: ($state.specGated | append ($gate | get identifier) | uniq)
-      cooldown: ($state.cooldown | transpose ticket until | where {|c| (ts $c.until) > $now } | reduce --fold {} {|c, acc| $acc | upsert $c.ticket $c.until })
-    }
+    actions: ($new_actions | append $answered_actions | append $pr_actions | append $stale_actions | append $gate_actions)
+    settled: $settled
   }
 }
 
