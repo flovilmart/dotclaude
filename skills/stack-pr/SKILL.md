@@ -39,7 +39,7 @@ A subtask that depends on an unmerged subtask is stacked on that subtask's branc
 | init on existing base branch | `gh stack init <gitBranchName>` (adopts the existing branch; trunk = default branch) |
 | add a dependent slice (run from the branch it depends on, the top of that stack) | `gh stack add <branch>` |
 | start a standalone slice | `git switch -c <branch> origin/<default>`; it is its own one-branch stack (`gh stack init <branch>` when you later stack on it) |
-| push + create/update draft PRs | `gh stack submit --auto` (drafts) |
+| push + create/update draft PRs | `gh stack submit --auto` (drafts), then at once `gh pr edit <branch> --title "<PR title>"` on each new PR: `submit` has no `--title` and its auto title fails title checks (one already failed: `gh run rerun <run-id> --failed`) |
 | mark a slice ready | the **owner** does this (it's their validation); never run `gh pr ready` yourself |
 | back to draft for re-validation | `gh pr ready <n> --undo` |
 | after trunk moved or a lower PR merged | `gh stack sync` (fetch, fast-forward trunk, cascade rebase, push, relink PRs) |
