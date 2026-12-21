@@ -68,20 +68,39 @@ def save-json [dir: string, name: string, value] {
   mv --force $"($p).tmp" $p
 }
 
-def save-state [dir: string, state] { save-json $dir watch-state.json $state }
+def save-state [dir: string, state] { save-json $dir watch-state.json ($state | reject --optional lastPrSweep) }
 
-def gather [cfg, key, fixtures, with_prs: bool, since: string] {
+def gather [cfg, key, fixtures, with_prs: bool, dir: string] {
   if $fixtures != null {
     let f = (open $fixtures)
-    return {issues: $f.issues, sessions: $f.sessions, prs: (if $with_prs { $f.prs } else { [] })}
+    let prs = if not $with_prs { null } else if ($f.prs_fail? | default false) {
+      log-line $dir "pr-sweep failed: fixtures prs_fail"
+      null
+    } else { $f.prs }
+    return {issues: $f.issues, sessions: $f.sessions, prs: $prs}
   }
-  let dir = ($env.CURRENT_FILE | path dirname)
+  let scripts = ($env.CURRENT_FILE | path dirname)
   let issues = (linear my-issues $key $cfg.team_key)
-  let sessions = (^nu $"($dir)/sessions.nu" --json | from json)
-  let prs = if not $with_prs { [] } else {
-    $cfg.repos | get repo | uniq | each {|repo|
-      try { ^nu $"($dir)/pr-sweep.nu" $repo --since $since | from json } catch { [] }
-    } | flatten
+  let sessions = (^nu $"($scripts)/sessions.nu" --json | from json)
+  let prs = if not $with_prs { null } else {
+    mut rows = []
+    mut failed = false
+    for repo in ($cfg.repos | get repo | uniq) {
+      let res = (do { ^nu $"($scripts)/pr-sweep.nu" $repo } | complete)
+      if $res.exit_code != 0 {
+        log-line $dir $"pr-sweep failed \(($repo)\): ($res.stderr | str trim)"
+        $failed = true
+        break
+      }
+      let parsed = (try { {ok: ($res.stdout | from json)} } catch {|e| {err: $e.msg} })
+      if "err" in $parsed {
+        log-line $dir $"pr-sweep failed \(($repo)\): ($parsed.err)"
+        $failed = true
+        break
+      }
+      $rows = ($rows | append $parsed.ok)
+    }
+    if $failed { null } else { $rows }
   }
   {issues: $issues, sessions: $sessions, prs: $prs}
 }
@@ -179,16 +198,15 @@ def execute [cfg, key, fixtures, a] {
 
 def cycle [cfg, key: string, fixtures, dry: bool, dir: string, state, with_prs: bool] {
   let now = (date now)
-  let since = ($state.lastPrSweep? | default (($now - 1hr) | date to-timezone UTC | format date "%Y-%m-%dT%H:%M:%SZ"))
-  let data = (gather $cfg $key $fixtures $with_prs $since)
+  let data = (gather $cfg $key $fixtures $with_prs $dir)
   let targets = (comment-targets $cfg $data.issues $data.sessions $state)
   let by_issue = (comments $cfg $key $fixtures $data.issues $targets)
   let issues = ($data.issues | each {|i|
     if $i.identifier in $targets { $i | upsert comments ($by_issue | get --optional $i.identifier | default []) } else { $i }
   })
   let r = (reconcile $cfg $now $issues $data.sessions $data.prs $state)
-  # PRs are swept every second cycle; in between, the last sweep's open PRs still say what waits
-  let open_prs = (if $with_prs { $data.prs | where state == "open" } else { $state.openPrs? | default [] })
+  # PRs are swept every second cycle; in between or after a failed sweep, keep the last open PRs
+  let open_prs = (if $data.prs != null { $data.prs | where state == "open" } else { $state.openPrs? | default [] })
 
   if $dry {
     $r.actions | each {|a| print $"would ($a | to nuon)" } | ignore
@@ -235,7 +253,7 @@ def cycle [cfg, key: string, fixtures, dry: bool, dir: string, state, with_prs: 
   | upsert openPrs $open_prs
   | upsert cooldown ($memo.cooldown? | default {})
   | upsert lastRun ($now | format date "%Y-%m-%dT%H:%M:%S%z")
-  | upsert lastPrSweep (if $with_prs { $now | date to-timezone UTC | format date "%Y-%m-%dT%H:%M:%SZ" } else { $since })
+  | reject --optional lastPrSweep
 }
 
 def check [cfg, key, dir: string] {

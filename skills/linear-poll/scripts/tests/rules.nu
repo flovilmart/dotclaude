@@ -264,3 +264,43 @@ def "redispatch takes max of local count and Linear comments" [] {
   let r2 = (reconcile (cfg) (now) [$gone] [] [] {redispatch: {"DEMO-10": 3}})
   assert equal $r2.actions.0.type "stall"
 }
+
+@test
+def "a merged PR with an open sub-issue and live session yields a merged wake" [] {
+  let sub = (issue DEMO-14 {state: "In Progress", parent: "DEMO-6"})
+  let merged = (pr 7 DEMO-6 {state: "merged", mergedAt: "2026-10-02T00:00:00Z"})
+  let r = (reconcile (cfg) (now) [$sub] (live DEMO-6) [$merged] {})
+  assert equal ($r.actions | select type ticket msg) [{
+    type: wake, ticket: "DEMO-6"
+    msg: "PR #7 (f/demo-6-s1): merged at 2026-10-02T00:00:00Z, sync the stack and close its sub-issue"
+  }]
+}
+
+@test
+def "a merged PR with no open issue yields no action and settles in memo" [] {
+  let merged = (pr 7 DEMO-6 {state: "merged", mergedAt: "2026-10-02T00:00:00Z"})
+  let r = (reconcile (cfg) (now) [] (live DEMO-6) [$merged] {})
+  assert equal $r.actions []
+  assert equal $r.settled {prs: {"https://gh/pr/7": {conds: ["merged"], updatedAt: "t1"}}}
+}
+
+@test
+def "a null prs sweep skips PR actions and pruning while a list prunes missing urls" [] {
+  let m0 = {prs: {"https://gh/pr/1": {conds: [], updatedAt: "t1"}, "https://gh/pr/2": {conds: [], updatedAt: "t1"}}}
+  let skipped = (reconcile (cfg) (now) [] (live DEMO-6) null $m0)
+  assert equal $skipped.actions []
+  assert equal ($skipped.settled.prs? | default {}) {}
+  let swept = (reconcile (cfg) (now) [] (live DEMO-6) [(pr 1 DEMO-6 {draft: true})] $m0)
+  assert equal ($swept.settled.prs | get "https://gh/pr/2") null
+  assert equal (applied $m0 $swept | get prs | columns) ["https://gh/pr/1"]
+}
+
+@test
+def "a merged PR already recorded in memo yields no second wake" [] {
+  let sub = (issue DEMO-14 {state: "In Progress", parent: "DEMO-6"})
+  let merged = (pr 7 DEMO-6 {state: "merged", mergedAt: "2026-10-02T00:00:00Z"})
+  let first = (reconcile (cfg) (now) [$sub] (live DEMO-6) [$merged] {})
+  assert equal (types $first.actions) ["wake DEMO-6"]
+  let second = (reconcile (cfg) (now) [$sub] (live DEMO-6) [$merged] (applied {} $first))
+  assert equal $second.actions []
+}

@@ -197,6 +197,41 @@ def main [] {
   section "pr-sweep.nu"
   assert-eq (^nu $sweep --parse-branch "florent/eng-123-add-thing-s2-schema" | str trim) "ENG-123" "ticket parsed from Linear-style branch"
   assert-eq (^nu $sweep --parse-branch "main" | str trim) "" "no ticket in main"
+  let gh_bin = $"($tmp)/gh-bin"
+  mkdir $gh_bin
+  let gh_open = $"($tmp)/gh-open.json"
+  let gh_merged = $"($tmp)/gh-merged.json"
+  [{
+    number: 11, url: "https://gh/pr/11", title: "open", headRefName: "f/eng-11-s1", baseRefName: "main"
+    isDraft: false, updatedAt: "2026-10-01T00:00:00Z", mergedAt: null, reviewDecision: ""
+    reviewRequests: [], mergeable: "MERGEABLE", statusCheckRollup: [], autoMergeRequest: null
+  }] | to json | save $gh_open
+  [{
+    number: 12, url: "https://gh/pr/12", title: "old merged", headRefName: "f/eng-12-s1", baseRefName: "main"
+    isDraft: false, updatedAt: "2025-01-01T00:00:00Z", mergedAt: "2025-01-01T00:00:00Z", reviewDecision: "APPROVED"
+    reviewRequests: [], mergeable: "", statusCheckRollup: [], autoMergeRequest: null
+  }] | to json | save $gh_merged
+  [
+    "#!/bin/sh"
+    'state=""'
+    'while [ $# -gt 0 ]; do'
+    '  if [ "$1" = "--state" ]; then state="$2"; shift 2; else shift; fi'
+    'done'
+    'if [ "$state" = "open" ]; then cat "$FAKE_GH_OPEN"'
+    'elif [ "$state" = "merged" ]; then'
+    '  if [ -n "$FAKE_GH_FAIL_MERGED" ]; then echo "merged boom" >&2; exit 1; fi'
+    '  cat "$FAKE_GH_MERGED"'
+    'fi'
+  ] | str join "\n" | save $"($gh_bin)/gh"
+  ^chmod +x $"($gh_bin)/gh"
+  let gh_env = {PATH: ($env.PATH | prepend $gh_bin), FAKE_GH_OPEN: $gh_open, FAKE_GH_MERGED: $gh_merged}
+  let swept = (with-env $gh_env { ^nu $sweep $main | from json })
+  assert-eq ($swept | select number state ticket) [
+    {number: 11, state: "open", ticket: "ENG-11"}
+    {number: 12, state: "merged", ticket: "ENG-12"}
+  ] "pr-sweep prints both open and year-old merged PRs"
+  let fail_merged = (with-env ($gh_env | insert FAKE_GH_FAIL_MERGED "1") { do { ^nu $sweep $main } | complete })
+  assert-eq ($fail_merged.exit_code != 0) true "pr-sweep exits non-zero when --state merged fails"
 
   section "watch.nu (fake claude, fixtures)"
   let q = {body: "🤖 agent-workflow · DEMO-6 · Plan for approval\n...", createdAt: "2026-10-02T00:00:00.000Z"}
@@ -315,6 +350,26 @@ def main [] {
   assert-eq ($rd4 | any {|l| $l starts-with "tell: DEMO-10 stalled: its coordinator died 3 times" }) true "fourth run emits stall tell:"
   assert-eq ($rd4 | any {|l| $l starts-with "tell: stall DEMO-10 label failed:" }) true "failed stall label call is reported as tell:"
   assert-eq (open $"($ws_rd)/watch-state.json" | get cooldown | columns) ["DEMO-10"] "stall counts as handled even when Linear calls fail"
+
+  # prs_fail: true preserves previous openPrs; next run without prs_fail emits the merged wake and drops lastPrSweep
+  let ws_prs = $"($tmp)/wstate-prs-fail"
+  mkdir $ws_prs
+  let prev_open = [(pr 7 DEMO-6 {draft: true})]
+  {openPrs: $prev_open, lastPrSweep: "2026-01-01T00:00:00Z"} | to json | save $"($ws_prs)/watch-state.json"
+  let fix_prs = $"($tmp)/fix-prs-fail.json"
+  let merged_pr = (pr 8 DEMO-6 {state: "merged", mergedAt: "2026-10-02T00:00:00Z"})
+  let open_demo6 = (issue DEMO-6 {state: "In Progress"})
+  {issues: [$open_demo6], comments: {}, sessions: [{name: "DEMO-6", pid: 66, state: "idle"}], prs: [$merged_pr], prs_fail: true} | to json | save $fix_prs
+  let run_prs = {|| with-env {PATH: ($env.PATH | prepend $bin), FAKE_AGENTS: $agents, AW_HARNESS: "claude", AW_LOCK_DIR: $wlocks} {
+    ^nu $watch --once --config $wcfg --fixtures $fix_prs --state-dir $ws_prs | lines
+  } }
+  let prs_out1 = (do $run_prs)
+  assert-eq ($prs_out1 | any {|l| $l | str contains "merged" }) false "failed PR sweep emits no merged line"
+  assert-eq (open $"($ws_prs)/watch-state.json" | get openPrs) $prev_open "failed PR sweep preserves previous openPrs"
+  {issues: [$open_demo6], comments: {}, sessions: [{name: "DEMO-6", pid: 66, state: "idle"}], prs: [$merged_pr]} | to json | save --force $fix_prs
+  let prs_out2 = (do $run_prs)
+  assert-eq ($prs_out2 | any {|l| ($l starts-with "send DEMO-6:") and ($l | str contains "merged") }) true "next run without prs_fail emits the merged wake"
+  assert-eq ("lastPrSweep" in (open $"($ws_prs)/watch-state.json" | columns)) false "saved state has no lastPrSweep"
 
   section "follow.nu"
   let follow = $"($skill_dir)/follow.nu"

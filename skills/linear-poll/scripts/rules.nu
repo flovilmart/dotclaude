@@ -11,7 +11,7 @@
 #             updatedAt state labels project parent cycle: {isActive isNext} | null hasSpec
 #             comments: [{body createdAt editedAt?}] | null}   comments only for comment-targets
 #   sessions  ACTUAL state — rows from sessions.nu: {name pid state ...}; a session belongs to the ticket its name starts with
-#   prs       DESIRED state (GitHub) — rows from pr-sweep.nu
+#   prs       DESIRED state (GitHub) — rows from pr-sweep.nu, or null when not swept / sweep failed
 #   memo      what earlier cycles already did:
 #             {nudged: {ID: question createdAt}, prs: {url: {conds updatedAt}},
 #              specGated: [ID], redispatch: {ID: count}, cooldown: {ID: datetime string},
@@ -139,7 +139,7 @@ export def apply-memo [memo: record, patch] {
 
 # Reconcile DESIRED state (issues, prs) against ACTUAL state (sessions) and memo (already done).
 # Returns {actions, settled}; each action carries optional pre/memo patches applied by watch.nu.
-export def reconcile [cfg, now: datetime, issues: list, sessions: list, prs: list, memo] {
+export def reconcile [cfg, now: datetime, issues: list, sessions: list, prs, memo] {
   let memo = {
     nudged: ($memo.nudged? | default {})
     prs: ($memo.prs? | default {})
@@ -197,26 +197,39 @@ export def reconcile [cfg, now: datetime, issues: list, sessions: list, prs: lis
   )
 
   # 3. PR events for tickets that have a coordinator session, one message per ticket.
-  #    A ticket in cooldown keeps its PRs unseen, so their events arrive after it.
-  let with_session = ($prs | where {|r| $r.ticket != "" and $r.ticket not-in $cooling and (session-of $sessions $r.ticket) != null })
+  #    A ticket in cooldown keeps its PRs unseen; prs == null skips events and pruning.
+  let open_tickets = (
+    $issues
+    | each {|i| if $i.parent? != null { [$i.identifier $i.parent] } else { [$i.identifier] } }
+    | flatten
+    | uniq
+  )
+  let pr_rows = ($prs | default [])
+  let with_session = ($pr_rows | where {|r| $r.ticket != "" and $r.ticket not-in $cooling and (session-of $sessions $r.ticket) != null })
   let pr_pass = (
     $with_session | reduce --fold {msgs: {}, seen_by_ticket: {}, settled_prs: {}} {|r, acc|
       let prev = ($memo.prs | get --optional $r.url)
       let ev = (pr-events $r $prev)
-      if ($ev.msgs | is-empty) {
+      let msgs = if $r.state == "merged" and $r.ticket not-in $open_tickets { [] } else { $ev.msgs }
+      if ($msgs | is-empty) {
         let settled_prs = if $ev.seen != $prev { $acc.settled_prs | upsert $r.url $ev.seen } else { $acc.settled_prs }
         $acc | upsert settled_prs $settled_prs
       } else {
         let prior_msgs = ($acc.msgs | get --optional $r.ticket | default [])
         let prior_seen = ($acc.seen_by_ticket | get --optional $r.ticket | default {})
         {
-          msgs: ($acc.msgs | upsert $r.ticket ($prior_msgs | append $ev.msgs))
+          msgs: ($acc.msgs | upsert $r.ticket ($prior_msgs | append $msgs))
           seen_by_ticket: ($acc.seen_by_ticket | upsert $r.ticket ($prior_seen | upsert $r.url $ev.seen))
           settled_prs: $acc.settled_prs
         }
       }
     }
   )
+  let pruned_prs = if $prs == null { {} } else {
+    let swept_urls = ($prs | each {|r| $r.url })
+    $memo.prs | columns | where {|u| $u not-in $swept_urls } | reduce --fold {} {|u, acc| $acc | upsert $u null }
+  }
+  let settled_prs = ($pr_pass.settled_prs | merge $pruned_prs)
   let pr_actions = (
     $pr_pass.msgs | transpose ticket msgs | each {|t|
       let issue = ($issues | where {|i| $i.identifier == $t.ticket } | get 0?)
@@ -263,7 +276,7 @@ export def reconcile [cfg, now: datetime, issues: list, sessions: list, prs: lis
   })
 
   mut settled = {}
-  if not ($pr_pass.settled_prs | is-empty) { $settled = ($settled | upsert prs $pr_pass.settled_prs) }
+  if not ($settled_prs | is-empty) { $settled = ($settled | upsert prs $settled_prs) }
   if not ($expired_cool | is-empty) { $settled = ($settled | upsert cooldown $expired_cool) }
 
   {
