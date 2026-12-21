@@ -40,8 +40,8 @@ A subtask that depends on an unmerged subtask is stacked on that subtask's branc
 | add a dependent slice (run from the branch it depends on, the top of that stack) | `gh stack add <branch>` |
 | start a standalone slice | `git switch -c <branch> origin/<default>`; it is its own one-branch stack (`gh stack init <branch>` when you later stack on it) |
 | push + create/update draft PRs | `gh stack submit --auto` (drafts), then at once `gh pr edit <branch> --title "<PR title>"` on each new PR: `submit` has no `--title` and its auto title fails title checks (one already failed: `gh run rerun <run-id> --failed`) |
-| mark a slice ready | the **owner** does this (it's their validation); never run `gh pr ready` yourself |
-| back to draft for re-validation | `gh pr ready <n> --undo` |
+| mark a slice ready | the **owner** does this (it's their validation). `gh pr ready` is denied for agents |
+| back to draft for re-validation | `nu ~/.claude/skills/stack-pr/scripts/to-draft.nu <n>` (the only way an agent changes the ready state; it can only move a PR to draft) |
 | after trunk moved or a lower PR merged | `gh stack sync` (fetch, fast-forward trunk, cascade rebase, push, relink PRs) |
 | after review fixes on a lower slice | commit on that branch, then `gh stack rebase` (cascades upward) and `gh stack push` |
 | show | `gh stack view --short` |
@@ -57,7 +57,7 @@ Conflicts during `sync` / `rebase`: stop, delegate resolution to an `implementer
 | push | `git push -u origin <branch>` |
 | create PR | `gh pr create --draft --base <branch-n-1> --head <branch-n> --title "..." --body-file <tmp>` (slice 1: `--base <default branch>`) |
 | mark ready | the owner, never the agent |
-| back to draft | `gh pr ready <n> --undo` |
+| back to draft | `nu ~/.claude/skills/stack-pr/scripts/to-draft.nu <n>` |
 | sync after default branch moved | `git fetch origin`; rebase slice 1 on `origin/<default>`, then each slice on the previous (`git rebase --onto <new-prev> <old-prev> <branch>`); `git push --force-with-lease` each |
 | after a lower PR merges | retarget the next PR: `gh pr edit <branch-n+1> --base <default>`; then rebase the rest as above |
 
@@ -65,7 +65,7 @@ Force-pushes are allowed only on the stack's own branches, always `--force-with-
 
 ## Merging
 
-Humans merge, or GitHub auto-merge merges for them once the repo's branch protection is satisfied: `gh pr merge <n> --auto --squash` (method per repo docs). Enable it only on a PR the owner validated (not draft) and a coworker approved, with CI green, bottom of its stack first; never approve a PR yourself, never `--admin`. After a merge: `gh stack sync` (gh stack mode) or retarget and rebase (manual mode), then enable auto-merge on the next PR.
+Humans merge, or GitHub auto-merge merges for them once the repo's branch protection is satisfied: `gh pr merge <n> --auto --squash` (method per repo docs). Enable it only on a PR the owner validated (not draft) and a coworker approved, with CI green, bottom of its stack first; never approve a PR yourself, never `--admin` (`gh pr review --approve`, `gh pr merge --admin`, `gh pr ready` and a plain force push are denied in the settings). After a merge: `gh stack sync` (gh stack mode) or retarget and rebase (manual mode), then enable auto-merge on the next PR.
 
 ## Always
 
