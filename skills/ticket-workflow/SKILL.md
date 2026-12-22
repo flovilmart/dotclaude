@@ -16,7 +16,7 @@ You are the coordinator (see the `ticket-coordinator` agent for your contract). 
 Config `lane` (default `lean`) picks the lane. A ticket label `full-pipeline` forces `full` for that ticket.
 
 - **Lean (default).** You are the conductor: read `~/.claude/skills/conduct/SKILL.md` and follow its loop. You read the ticket and the code, write the `## Spec` yourself, cut the work, brief one `implementer` per change, read each diff, run the scoped checks, and ship a draft PR. The owner is the smoke test. No spec-challenger, no plan workflow, no design-challenger, no code-challenger, no verifier and no smoke-tester. The `security-reviewer` runs once, only on a slice that touches auth, crypto, permissions, dependencies, an input boundary, infra or stored user data. The phases below say what changes in this lane.
-- **Full.** The phases run as written: spec-challenger, `plan.js`, `subtask.js` with its review, verify, security and smoke gates. Use it for a ticket that you cannot hold in one head or that the owner wants gated.
+- **Full.** The phases run as written: spec-challenger, `plan.js`, `subtask.js` with its review, verify, security and smoke gates. Use it for a ticket that you cannot hold in one head or that the owner wants gated. In the full lane, read `~/.claude/skills/ticket-workflow/full-lane.md` once, at the start (it is not loaded in the lean lane).
 
 In both lanes: the PR target is **600 to 800 non-test source lines** (`slice_target_lines`). There is no hard stop. An overshoot goes in the PR note. A ticket that fits in one slice is one slice. Only BLOCKING findings cause work. A SHOULD or a NIT goes in the PR note and never starts a run. Read the state file first if it exists: `~/.claude/agent-workflow/state/<ticket>.md`; resume from the recorded phase instead of restarting.
 
@@ -50,7 +50,7 @@ For an `implementer`, add the lines of the conduct template: `TARGET SIZE`, `TES
 
 A worker that reports `MISALIGNED` stops the pipeline for that subtask until you adjust the brief or escalate to the human. Record the decision in the state file.
 
-In the **full lane**, two steps are deterministic and run as **saved workflows** instead of hand-dispatched subagents: the plan (`~/.claude/workflows/plan.js`) and each subtask's inner loop (`~/.claude/workflows/subtask.js`). Call them with the `Workflow` tool and `scriptPath` set to the absolute path (expand `~`). A workflow runs in the background and wakes you with one structured result, so you stay free; the scripts build the four-part brief for every agent from the `args` you pass. Record each run id in the state file: `Workflow({scriptPath, resumeFromRunId})` replays finished stages from cache after a crash.
+Full lane: follow `~/.claude/skills/ticket-workflow/full-lane.md`, section **Saved workflows**, then continue at **Phase 0**.
 
 ---
 
@@ -84,7 +84,7 @@ With the profile (from the cache, or from repo-scout's report, which you first w
 
 **Lean lane.** Do not delegate. Read the issue, its comments, the attachments and the code it points at. First, check the value: if the ticket says nice to have, or names no user and no deadline, ask the owner one question ("worth doing now?") before any work, with the clarification mechanics below. Then, if the description has a `## Spec`, use it. If not, append a `## Spec` yourself: goal, scope and out of scope, acceptance criteria, guardrails, and `Assumptions:` for every default you chose. Ask a clarification only when two plausible answers lead to different code. Record `spec: READY` and go to Phase 3.
 
-**Full lane.** Delegate **spec-challenger** with: the issue (title, description, all comments, attachment list), the repo profile, the worktree path. Stop turn.
+Full lane: follow `~/.claude/skills/ticket-workflow/full-lane.md`, section **Phase 2 — Spec gate (full lane)**, then continue at **On its report** below.
 
 On its report:
 
@@ -98,28 +98,20 @@ On its report:
 
 ## Phase 3 — Plan and challenge
 
-**Lean lane.** Cut the work yourself, as `skills/conduct` says. A ticket that fits in about 800 source lines is one slice: write the one-line slice in the state file, skip the plan comment, the approval and the sub-issues, and go to Phase 4. A bigger ticket is 2 or 3 slices of 600 to 800 lines each (3 at most; if it needs more, say so and ask the owner to split the ticket). Post one plan comment with the slice table (goal, size estimate, depends on, risks, not now), add the `needs_plan_label`, and wait for approval when `plan_approval: human`. Then go to step 4 below (sub-issues). Steps 1 to 3 are the full lane.
+**Lean lane.** Cut the work yourself, as `skills/conduct` says. A ticket that fits in about 800 source lines is one slice: write the one-line slice in the state file, skip the plan comment, the approval and the sub-issues, and go to Phase 4. A bigger ticket is 2 or 3 slices of 600 to 800 lines each (3 at most; if it needs more, say so and ask the owner to split the ticket). Post one plan comment with the slice table (goal, size estimate, depends on, risks, not now), add the `needs_plan_label`, and wait for approval when `plan_approval: human`. Follow **Plan approval and sub-issues (both lanes)** below for the plan approval mechanics, sub-issues and stacking tool.
 
-**Full lane.**
+Full lane: follow `~/.claude/skills/ticket-workflow/full-lane.md`, section **Phase 3 — Plan and challenge (full lane)**, then continue at **Plan approval and sub-issues (both lanes)** below.
 
-1. Run the plan workflow and stop your turn:
-   ```
-   Workflow({ scriptPath: "<home>/.claude/workflows/plan.js",
-              args: { ticket, worktree, spec, profile, baseBranch: <gitBranchName>, branchPattern: <slice_branch_pattern>, maxRounds: 1 } })
-   ```
-   It runs slice-planner, then design-challenger with one revision round, and returns `{ status, plan, review, rounds, reports }`.
-2. On the result:
-   - `APPROVED`: store `plan.report` and the slice table in the state file (status `todo` per slice). Go to step 3.
-   - `NEEDS_HUMAN` with `openQuestions`: treat them like a clarification round (Phase 2 mechanics: comment, label, message), then re-run the workflow with the answers appended to `spec`.
-   - `NEEDS_HUMAN` for any other reason, or `FAILED`: read `reports`, decide, and either re-run with an adjusted brief in `args` or escalate with the exact reason.
-3. **Plan approval** (skip when `plan_approval: auto`):
-   1. Write the plan comment `<marker> · <ticket> · Plan for approval (round n)` with: the slice table (goal, priority, depends on, standalone or stacked, size estimate), the flag and its default, the risks, the design-challenger's open SHOULD findings, and the "not now" list. From round 2, add a `Revisions` list at the end, one line per round saying what changed and which reply asked for it. End with: "Reply **approve** to start implementation. Any other reply is feedback: this comment will be updated with the revised plan."
+### Plan approval and sub-issues (both lanes)
+
+1. **Plan approval** (skip when `plan_approval: auto`):
+   1. Write the plan comment `<marker> · <ticket> · Plan for approval (round n)` with: the slice table (goal, priority, depends on, standalone or stacked, size estimate), the flag and its default, the risks, any open SHOULD findings, and the "not now" list. From round 2, add a `Revisions` list at the end, one line per round saying what changed and which reply asked for it. End with: "Reply **approve** to start implementation. Any other reply is feedback: this comment will be updated with the revised plan."
       There is **one plan comment per ticket**. Round 1: `PostComment({ target: { type: "Issue", id: "<UUID>" }, body })` (using the issue UUID from `RetrieveEntities`), and record the returned comment id as `plan_comment:` in the state file. Later rounds: `EditComment({ comment: { id: "<plan_comment>" }, body })` with the full new body, never a new comment. If the edit fails because the comment is gone, create a new one with `PostComment` and record its id.
    2. `UpdateIssue({ issue: { id: "<UUID>" }, labels: [{ type: "add", labels: [{ name: "<needs_plan_label>" }] }] })` (round 1 only, it stays on). If a dispatcher is known: `SendMessage` `<ticket>: plan ready for approval` (or `plan revised, round n`) + the slice table in short form.
    3. State file `phase: waiting-plan`, round n. **End your turn.** The poll or the dispatcher wakes you when a reply arrives. The poll counts only replies newer than the plan comment's last edit, so earlier feedback does not wake you again.
-   4. On wake: re-fetch comments with `RetrieveEntities` (`body: true`, `createdAt: true`, `updatedAt: true`) and read those created after the plan comment's last edit (`updatedAt`, else `createdAt`). A reply that approves (`approve`, `approved`, `go`, `lgtm`, `ship it`, a 👍 written as text) → remove the label with `UpdateIssue({ issue: { id: "<UUID>" }, labels: [{ type: "remove", labels: [{ name: "<needs_plan_label>" }] }] })` and go to step 4. Anything else is feedback: re-run the plan workflow with `spec` + "Owner feedback on the plan: <reply>" and update the plan comment as round n+1 (back to 3.1).
-4. **Create one Linear sub-issue per slice** (when `create_subissues` is true, the default): `CreateIssue({ team: { key: "<team_key>" }, parent: { id: "<parent UUID>" }, title: "<ticket> s<n>: <slice goal>", priority, project: { id }, cycle, state: { name: "<todo_state>" }, assignee: { id }, description })` — use the parent UUID and project from `RetrieveEntities`, the assignee UUID from `GetCurrentUser()`, the parent's `cycle` (e.g. `{ type: "current" }`), and a `description` holding the slice details (goal, done-when, guardrails, tests first, flag impact, branch name, smoke flag). Pass `relationships: [{ isBlockedBy: "<blocker UUID>" }]` for dependencies. Record each returned sub-issue UUID and identifier (`sub-issue id ↔ slice`) in the state file. Update the plan comment with `EditComment({ comment: { id: "<plan_comment>" }, body })` (or `PostComment` and record the id when `plan_approval: auto` left none) to `<marker> · <ticket> · plan` with the slice table (including sub-issue ids), the flag name, and the `Revisions` list.
-5. Pick the stacking tool (`/stack-pr` → "Pick the tool once").
+   4. On wake: re-fetch comments with `RetrieveEntities` (`body: true`, `createdAt: true`, `updatedAt: true`) and read those created after the plan comment's last edit (`updatedAt`, else `createdAt`). A reply that approves (`approve`, `approved`, `go`, `lgtm`, `ship it`, a 👍 written as text) → remove the label with `UpdateIssue({ issue: { id: "<UUID>" }, labels: [{ type: "remove", labels: [{ name: "<needs_plan_label>" }] }] })` and go to step 2. Anything else is feedback: revise the plan with the owner's feedback (full lane: re-run the plan workflow with `spec` + "Owner feedback on the plan: <reply>", see `full-lane.md`, section Phase 3) and update the plan comment as round n+1 (back to 1.1).
+2. **Create one Linear sub-issue per slice** (when `create_subissues` is true, the default): `CreateIssue({ team: { key: "<team_key>" }, parent: { id: "<parent UUID>" }, title: "<ticket> s<n>: <slice goal>", priority, project: { id }, cycle, state: { name: "<todo_state>" }, assignee: { id }, description })` — use the parent UUID and project from `RetrieveEntities`, the assignee UUID from `GetCurrentUser()`, the parent's `cycle` (e.g. `{ type: "current" }`), and a `description` holding the slice details (goal, done-when, guardrails, tests first, flag impact, branch name, smoke flag). Pass `relationships: [{ isBlockedBy: "<blocker UUID>" }]` for dependencies. Record each returned sub-issue UUID and identifier (`sub-issue id ↔ slice`) in the state file. Update the plan comment with `EditComment({ comment: { id: "<plan_comment>" }, body })` (or `PostComment` and record the id when `plan_approval: auto` left none) to `<marker> · <ticket> · plan` with the slice table (including sub-issue ids), the flag name, and the `Revisions` list.
+3. Pick the stacking tool (`/stack-pr` → "Pick the tool once").
 
 ## Phase 4 — Work the subtasks by priority
 
@@ -129,24 +121,9 @@ Subtasks are not a fixed sequence. Each pick is a fresh decision, and you may st
 
 **Start.** `UpdateIssue({ issue: { id: "<sub-issue UUID>" }, state: { name: "<in_progress_state>" } })` (use the UUID from `CreateIssue`/`RetrieveEntities`). Branch per `/stack-pr`: if the subtask depends on an unmerged subtask, `add` it on top of that subtask's branch (stacked); otherwise branch from the default branch (standalone). Slice 1 uses the ticket's base branch. Record branch and status `in-progress`.
 
-**Lean lane: conduct the slice.** Brief one `implementer` for the slice (or 2 or 3 in turn on this branch when the slice is big) with the template of `skills/conduct`: the slice goal in the owner's words, `TARGET SIZE`, `TESTS` (proportional), the facts you checked, the design, the guardrails and `DONE WHEN`. Launch it with `run_in_background: true` in the slice's worktree. When it reports, read the diff yourself (source first), fix small things in the same commit, send a BLOCKING finding back once to the same worker (see **Per-harness calls** in `skills/conduct/SKILL.md`), and run the scoped checks yourself. Run `security-reviewer` once if the slice touches the areas listed in **Lanes**. Collect `uncertain`, `deviations`, the real size and the tests-to-criteria mapping for the validation note. Then go to **Ship**. The rest of this phase is the full lane.
+**Lean lane: conduct the slice.** Brief one `implementer` for the slice (or 2 or 3 in turn on this branch when the slice is big) with the template of `skills/conduct`: the slice goal in the owner's words, `TARGET SIZE`, `TESTS` (proportional), the facts you checked, the design, the guardrails and `DONE WHEN`. Launch it with `run_in_background: true` in the slice's worktree. When it reports, read the diff yourself (source first), fix small things in the same commit, send a BLOCKING finding back once to the same worker (see **Per-harness calls** in `skills/conduct/SKILL.md`), and run the scoped checks yourself. Run `security-reviewer` once if the slice touches the areas listed in **Lanes**. Collect `uncertain`, `deviations`, the real size and the tests-to-criteria mapping for the validation note. Then go to **Ship**. The next paragraph is the full lane only.
 
-**Full lane: run the subtask workflow** and stop your turn:
-```
-Workflow({ scriptPath: "<home>/.claude/workflows/subtask.js",
-           args: { ticket, branch, base: <previous subtask branch or default branch>, worktree,
-                   slice: <slice details from the plan / sub-issue>, spec, profile, flag,
-                   security: <security_review == always, or auto and slice.security>, smoke: <smoke_test == always, or auto and slice.smoke>,
-                   maxRounds: <max_fix_rounds>, targetLines: <slice_target_lines>, fastModel: <fast_model>, verifyModel: <verify_model>, verifyScope: <verify_scope> } })
-```
-It runs implementer → code-challenger (fix rounds) → verifier (fix rounds, size measured) → security-reviewer and smoke-tester in parallel (fix rounds) → code-challenger again on any fix made after the first review, every agent with a four-part brief, and returns one result:
-
-- `READY`: `commits`, `rounds`, `security`, `smoke`, `reports`, plus the validation packet's inputs: `coverage` (criterion → test), `smokeCriteria` and `smokeEvidence`, `uncertain` and `deviations` (what the owner should check first), `carried` (SHOULD and NIT findings still open), `changedLines`. Go to **Ship**.
-
-  `carried.should` and `carried.nits` never start a run: they go in the validation note's **Open findings** only. Only a finding that is security, data loss, or an acceptance criterion without a test is fixed at once, and it is already BLOCKING. `deviations` may say the slice went over `targetLines`: say the real number in the note and ship.
-- `BLOCKED` (`question`, `stage`): the implementer needs a human decision. Comment on the sub-issue with the precise question, message the dispatcher, mark `blocked`, end turn. On the answer, re-run the workflow with the answer appended to `slice` (use `resumeFromRunId` so finished stages replay from cache).
-- `NEEDS_HUMAN` (`reason`, `stage`, `open`): a gate stayed red after `max_fix_rounds`, or a worker reported `MISALIGNED`. Decide: adjust the brief in `args` and re-run, or escalate with the exact `open` findings or failures. Never ship a draft past an open BLOCKING security finding.
-- `FAILED`: an agent returned nothing (API error). Re-run once with `resumeFromRunId`; then escalate.
+Full lane: follow `~/.claude/skills/ticket-workflow/full-lane.md`, section **Phase 4 — Run the subtask workflow (full lane)**, then continue at **Ship** below.
 
 **Ship.** `/stack-pr submit`: the PR is opened or updated as a **draft**, with the short body from `pr-body.md`. Post the validation note from `pr-body.md` on the sub-issue with `PostComment({ target: { type: "Issue", id: "<sub-issue UUID>" }, body })`. Request nobody, and don't mark it ready: that's the owner's sign-off. Update the **sub-issue** with `UpdateIssue({ issue: { id: "<sub-issue UUID>" }, state: { name: "<review_state>" }, links: [{ url, title }] })` and attach the link to the parent with `UpdateIssue({ issue: { id: "<parent UUID>" }, links: [{ url, title }] })` (use the UUIDs from `RetrieveEntities`/`CreateIssue`; `links` appends and skips duplicates). Slice table: `awaiting-validation` + PR URL. One log line. If a dispatcher is known: `SendMessage` `<ticket> s<n>: ready to validate` + PR URL + the "Check first" bullets.
 
@@ -189,7 +166,7 @@ The poll relays PR events as one message per ticket; humans may also attach and 
 
 - **Review feedback** pasted by a human: same handling as "changes requested" above.
 - **Spec changed**: write the change into `## Spec`, re-run Phase 3 for the remaining (unmerged) slices only.
-- **Priority changed / new subtask added by a human** (a sub-issue of this ticket appeared or moved): nothing special; the next **Pick** honours it. A human-added sub-issue without a slice definition gets a mini spec gate (spec-challenger brief scoped to that sub-issue) before implementation.
+- **Priority changed / new subtask added by a human** (a sub-issue of this ticket appeared or moved): nothing special; the next **Pick** honours it. A human-added sub-issue without a slice definition gets a mini spec gate (the Phase 2 spec gate, scoped to that sub-issue) before implementation.
 - **Try** (`try s<n>` from the dispatcher): if a workflow is running, reply that you're busy with s<m> and give the PR's "Try it" commands for the owner's own checkout. Otherwise, with a clean tree: switch to the slice branch, start the app with the repo profile's `Run` command in the background with the flag on, reply with the URL or command and how to flip the flag, and stop the app and switch back when the owner says done or before your next **Pick**.
 - **Stop**: ensure the tree is clean and pushed, post `<marker> · <ticket> · paused` with the exact state, end turn.
 
