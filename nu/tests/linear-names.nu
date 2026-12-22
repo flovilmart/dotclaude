@@ -49,3 +49,27 @@ def "human-gate PR tools are never in allowed-tools" [] {
   } | flatten)
   assert equal $hits [] $"forbidden Linear PR tools in allowed-tools:\n($hits | str join (char nl))"
 }
+
+# settings.json: the allow list names only current Linear tools, and the three tools that
+# approve, mark ready or merge a PR through Linear are denied (they bypass the human gates).
+def settings-rules [] {
+  open ($HERE | path join ../../settings.json | path expand) | get permissions
+}
+
+@test
+def "settings allow only current Linear tool names" [] {
+  let bad = (settings-rules | get allow
+    | where {|r| $r =~ '^mcp__plugin_linear_linear__' }
+    | each {|r| $r | str replace 'mcp__plugin_linear_linear__' '' }
+    | where {|n| $n not-in $KNOWN_TOOLS })
+  assert equal $bad [] $"settings.json allows unknown Linear tools: ($bad | str join ', ')"
+}
+
+@test
+def "settings deny the Linear tools that bypass the human gates" [] {
+  let deny = (settings-rules | get deny)
+  for t in $FORBIDDEN_ALLOWED {
+    assert ($"mcp__plugin_linear_linear__($t)" in $deny) $"not denied: ($t)"
+    assert not ($"mcp__plugin_linear_linear__($t)" in (settings-rules | get allow)) $"allowed: ($t)"
+  }
+}

@@ -1,8 +1,9 @@
 {
   "permissions": {
     "allow": [
-      "mcp__plugin_linear_linear__list_teams",
-      "mcp__plugin_linear_linear__save_issue",
+      "mcp__plugin_linear_linear__ListTeams",
+      "mcp__plugin_linear_linear__UpdateIssue",
+      "mcp__plugin_linear_linear__CreateIssue",
       "mcp__claude_ai_Notion__notion-search",
       "mcp__claude_ai_Notion__notion-fetch",
       "mcp__claude_ai_Notion__notion-create-pages",
@@ -18,12 +19,12 @@
       "Bash(git commit:*)",
       "Bash(git push:*)",
       "Bash(git worktree:*)",
-      "mcp__plugin_linear_linear__list_issues",
-      "mcp__plugin_linear_linear__get_issue",
-      "mcp__plugin_linear_linear__list_cycles",
-      "mcp__plugin_linear_linear__list_comments",
-      "mcp__plugin_linear_linear__save_comment",
-      "mcp__plugin_linear_linear__list_issue_statuses",
+      "mcp__plugin_linear_linear__ListIssues",
+      "mcp__plugin_linear_linear__RetrieveEntities",
+      "mcp__plugin_linear_linear__ListCycles",
+      "mcp__plugin_linear_linear__PostComment",
+      "mcp__plugin_linear_linear__EditComment",
+      "mcp__plugin_linear_linear__GetCurrentUser",
       "Bash(claude agents:*)",
       "Bash(claude logs:*)",
       "Bash(claude --version:*)",
@@ -75,7 +76,10 @@
       "Bash(gh api *--field*)",
       "Bash(gh api *--raw-field*)",
       "Bash(gh api *--input*)",
-      "Bash(gh api *graphql*)"
+      "Bash(gh api *graphql*)",
+      "mcp__plugin_linear_linear__SubmitPullRequestReview",
+      "mcp__plugin_linear_linear__UpdatePullRequest",
+      "mcp__plugin_linear_linear__MergePullRequest"
     ]
   },
   "hooks": {
