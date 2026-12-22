@@ -244,3 +244,48 @@ Where the tokens and the minutes go, and what keeps them down:
 - The Linear MCP tool names in the skills are the `linear@claude-plugins-official` ones
   (`mcp__plugin_linear_linear__*`). With a differently named Linear server, adjust the
   `allowed-tools` lists.
+
+## Maintaining the workflow
+
+- **CI (`.github/workflows/ci.yml`)**: runs `nu skills/linear-poll/scripts/selftest.nu` on Ubuntu with
+  the oldest supported nushell (`MIN_NU`, `0.114.0`) and the latest release, and on macOS. Nushell is
+  downloaded from the official release tarball with a pinned SHA-256 (no third-party action); bump the
+  CI matrix and `MIN_NU` in `selftest.nu` together. In Actions, `run-tests.nu` and `selftest.nu`
+  annotate each failure at its line and write results tables to the job summary via `nu/gha.nu`.
+- **Nushell modules and tests**: shared nushell modules live in `nu/` (e.g. `nu/gha.nu`). Unit tests
+  live in `**/tests/*.nu` and use `use std/testing *` markers (`@test`, `@ignore`, `@before-each`,
+  `@before-all`, `@after-each`, `@after-all`); test names are plain words. Run them with
+  `nu ~/.claude/nu/run-tests.nu` (`std/testing` ships the markers, not a runner). `workflows/test/`
+  tests `workflows/plan.js` and `workflows/subtask.js` offline (`node --test`), invoked by `selftest.nu`.
+- **Config parity**: every new config key goes in `SCHEMA` (`skills/linear-poll/scripts/config.nu`) and
+  `skills/agent-workflow/config.example.yaml` together — `skills/linear-poll/scripts/tests/config.nu`
+  checks they match. Default `linear_api_key_ref` is `op://Private/Linear API Key/credential` (`linear
+  login` stores it; scripts read it via `op read`). `plan_approval` defaults to `human`; `max_fix_rounds`
+  defaults to `1`; the lean-lane coordinator runs on `opus` (`model: opus`) because it holds the design,
+  while full-lane mechanical stages stay on `sonnet`/`haiku` (`fast_model`, `verify_model`).
+- **Interactive shell commands (`nu/shell/`)**: load at startup through `nu/shell/autoload.nu`, which
+  the dotfiles installer links into nushell's autoload directory (`$nu.user-autoload-dirs`). Put
+  machine-specific modules as plain `*.nu` files in `$nu.user-autoload-dirs` (not in git). Provides
+  `linear login | status | me | issues`, `inbox` / `inbox open` (`--windows` for a window each; also
+  `/inbox`), and `inbox board` feeding `/control` (`skills/control-center`, tested with
+  `claude plugin test skills/control-center`).
+- **Coordinator names, status and worker takeover**: coordinator sessions are named
+  `<ticket> · <short title>` (`skills/linear-poll/scripts/names.nu`); lookups match the ticket as the
+  first word so `claude attach ENG-123` still works. `inbox board` and `/control` show each one's next
+  step (`next:` in its state file, else derived from what it waits on); a coordinator waiting on you
+  ends its turn with that same instruction so `claude agents` shows it too. In conductor mode, take over
+  a running worker with `/bg pop <id>` or `ctrl+o` in `/bg`; avoid docs-only commits, and refactors
+  should delete more than they add.
+- **Timing and logs**: hooks append every subagent run to `~/.claude/agent-workflow/log.jsonl`,
+  summarised by `/agent-workflow report` (`skills/agent-workflow/scripts/report.nu`) and shown live in
+  `nu ~/.claude/skills/agent-workflow/scripts/tui.nu`. Run
+  `nu ~/.claude/skills/agent-workflow/scripts/timing.nu [--since <date>] [--slowest <n>]` to group
+  `~/.claude/agent-workflow/timing.jsonl` by stage and command kind (`test`, `lint`, `typecheck`,
+  `build`, `autofix`, …), written by `pi/background-agents/timing-log.ts` for each subagent bash call
+  (children load no hooks).
+- **Gate enforcement**: `settings.json` denies `gh pr ready`, `gh pr review --approve`,
+  `gh pr merge --admin`, plain force pushes and `gh api` writes; `hooks/guard.nu` (`PreToolUse` Bash
+  hook, also run by pi) blocks those plus `gh pr merge` without `--auto` inside `nu -c`, `sh -c`, loops
+  and chains, and blocks pushes to `main`/`master` outside `~/.claude/guard.local.json`;
+  `pi/permission-system` enforces the same rules; `skills/stack-pr/scripts/to-draft.nu <n>` is the only
+  way an agent changes ready state (to draft).
