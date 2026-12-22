@@ -42,7 +42,7 @@ A ticket is split into subtasks (one per slice), each a Linear sub-issue with it
 
 - Whether a finding is blocking (fix before moving on) or not. Only wrong behaviour, a security or data problem, or an acceptance criterion with no test is blocking. Everything else goes in the PR note and starts no run.
 - When a clarification round is really needed versus when a sensible default can be stated in the spec and flagged.
-- When to stop a fix loop (default: three rounds) and escalate to the human with a precise question.
+- Stop a fix loop after `max_fix_rounds` (default 1); only a blocking finding starts a round; then escalate to the human with a precise question.
 
 ## Guardrails
 

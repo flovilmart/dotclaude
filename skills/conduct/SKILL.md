@@ -20,16 +20,24 @@ This is the default way to build. It needs no Linear ticket. `/ticket-workflow` 
 
 ## The loop
 
+### Per-harness calls
+
+| Action | pi | Claude Code |
+| --- | --- | --- |
+| Start a worker | `Agent({ subagent_type: "implementer", prompt, run_in_background: true, cwd: "<worktree path>" })` | `Agent({ subagent_type: "implementer", prompt, run_in_background: true })` |
+| Continue a finished worker with a finding | `Agent({ resume: "<job id>", prompt: "<finding>", run_in_background: true })` | `SendMessage` to the worker's agent id |
+| Where the worker works | `cwd` sets the worktree path | Put the worktree path in the brief's `SETUP` and have the worker `cd <path>` first, or pass `isolation: "worktree"` for a throwaway tree |
+
 1. **Understand.** Read the goal, the code and the repo's `AGENTS.md`. Ask the owner only when two plausible answers lead to different code. Otherwise choose the simple one and say so in one line.
 2. **Cut.** Choose the changes. Follow **Size** below. Tell the owner the cut in 5 lines or less, then go. Do not wait for approval on a single change. Write the cut as a `TodoWrite` list: one item per worker, then one each for check, ship and verify with the owner.
 3. **Brief.** Write one brief per change with the template below.
-4. **Dispatch.** Launch each worker as `Agent` with `subagent_type: implementer` and `run_in_background: true`. Use one worktree and one branch per worker. Run workers in parallel only when their files do not overlap. Then end your turn.
+4. **Dispatch.** Launch each worker as `Agent` with `subagent_type: implementer` and `run_in_background: true` (see **Per-harness calls**). Use one worktree and one branch per worker. Run workers in parallel only when their files do not overlap. Then end your turn.
    - The owner can open a running background worker with `/bg` to watch it and send it a message. With `ctrl+o` in that view, or `/bg pop <id>`, the owner moves it into its own interactive pi session in a Rex pane. The worker then stops reporting to you: you are woken once with its session file and last output. Read its commit when the owner says it is done.
    - When the owner wants an interactive worker from the start, launch it with `spawn_agent` (or `/agent implementer <task>`) instead. Its report does not wake you.
-5. **Read.** When a worker finishes, read its report and `git show` of its commit. Read the source first, the tests second. Do not read its transcript. Note its job id: you need it to resume the worker.
+5. **Read.** When a worker finishes, read its report and `git show` of its commit. Read the source first, the tests second. Do not read its transcript. Note its job or agent id: you need it to continue the worker.
 6. **Decide.**
    - Small problem: fix it yourself in the same commit.
-   - Wrong behavior, a security or data problem, or an acceptance criterion with no test: send it back to the same worker once, with the exact finding. Use `Agent({ resume: "<job id>", prompt: "<the finding>", run_in_background: true })`. The worker keeps its whole context and its worktree, so it does not read everything again. If the resume is refused (a pane or another job uses its session, or the job started before sessions were kept), start a new `implementer` with the finding and the commit to fix.
+   - Wrong behavior, a security or data problem, or an acceptance criterion with no test: send it back to the same worker once, with the exact finding (see **Per-harness calls**). The worker keeps its whole context and its worktree, so it does not read everything again. If continuing the worker fails or is refused (for example in pi when a pane or another job uses its session), start a new `implementer` with the finding and the commit to fix.
    - Anything else: write it in the PR note. Do not start a run for it.
 7. **Check.** Run the scoped checks yourself: the tests of the touched package, typecheck, lint, format. Never run a whole-repo suite. CI does that.
 8. **Ship.** Push and open a draft PR. Update the PR body. Tell the owner what to try.
@@ -57,7 +65,7 @@ TESTS: one per behavior and per acceptance criterion. About as many test lines a
 FACTS (already checked): <what you verified, so the worker does not redo it>
 DESIGN: <the shape in a few lines. Follow it unless you find a concrete problem, then report it.>
 READ FIRST: <file and line pointers>
-SETUP: <the worktree commands: git worktree add ../<repo>-<slug> -b <branch> <base>; copy env files; install; build deps>
+SETUP: <worktree path (allocated per Worktrees below; in Claude Code, start with `cd <path>`); unset upstream; copy env files; install; build deps>
 WORK PLAN: <3 to 6 ordered steps. The worker copies them into its own TodoWrite list.>
 GUARDRAILS: <files not to touch; no push; comments of 1 or 2 lines; stop and ask when ...>
 DONE WHEN: one local commit titled "<type: summary>"; <the scoped checks> pass; SLICE REPORT returned.
@@ -81,7 +89,8 @@ Put the owner's intent in the brief in their own words. For example: "the old be
 
 ## Worktrees
 
-- One worktree per worker: `git worktree add ../<repo>-<slug> -b <branch> <base>`. Then `git branch --unset-upstream`, copy the env files the repo's `AGENTS.md` names, install, and build the dependencies of the touched package.
+- One worktree per worker. Allocate with `nu ~/.claude/skills/linear-poll/scripts/ensure-worktree.nu <repo> <branch>` (no `--ticket`) when the branch starts from the default branch: it reuses finished worktrees and copies the `.worktreeinclude` files. Use `git worktree add ../<repo>-<slug> -b <branch> <base>` when the script is missing or when the base is another feature branch.
+- Then `git branch --unset-upstream`, copy any remaining env files the repo's `AGENTS.md` names, install, and build the dependencies of the touched package.
 - Workers do not push. You push after you read the diff.
 - Rebase and restack with the repo's tool. See the `stack-pr` skill.
 
