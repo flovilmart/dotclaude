@@ -2,7 +2,7 @@
 name: linear-ticket
 description: This skill should be used when the user wants to "work on a linear ticket", "start a ticket", "open a ticket", "pick up a linear issue", or "start working on a Linear issue". It fetches the ticket from Linear, selects or creates a git worktree, and sets up a tmux workspace with nvim, claude, and a shell.
 argument-hint: <ticket-id>
-allowed-tools: [Bash, Read, Glob, mcp__plugin_linear_linear__get_issue, mcp__plugin_linear_linear__list_issues, mcp__plugin_linear_linear__list_teams]
+allowed-tools: [Bash, Read, Glob, mcp__plugin_linear_linear__RetrieveEntities]
 ---
 
 # Working on a Linear Ticket
@@ -20,9 +20,9 @@ If a ticket ID was passed as an argument (e.g. `ENG-123`), use it directly.
 If no ticket ID was given, prompt:
 > Which Linear ticket do you want to work on? (e.g. ENG-123)
 
-Once you have the ID, fetch the issue with `mcp__plugin_linear_linear__get_issue` to get:
+Once you have the ID, fetch the issue with `RetrieveEntities({ entities: [{ type: "Issue", id: "<ticket-id>" }], selectByType: { Issue: { title: true, gitBranchName: true, status: true, description: true } } })` to get:
 - Title (used for context and the tmux window name)
-- Branch name (`branchName` field — Linear auto-generates this)
+- Branch name (`gitBranchName` field — Linear auto-generates this)
 - Status and description (for context)
 
 ---

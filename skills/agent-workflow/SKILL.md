@@ -2,7 +2,7 @@
 name: agent-workflow
 description: "Control plane for the Linear → worktree → stacked-PR agent workflow. Use when the user says \"start the agent workflow\", \"poll linear\", \"workflow status\", \"what's waiting on me\", \"stop polling\", \"dispatch ENG-123\", answers clarification questions for a ticket (\"for ENG-123, the answer is ...\"), approves or comments on a plan (\"approve ENG-123\"), or wants to try a slice (\"try ENG-123 s2\"). Subcommands: start | status | stop | dispatch <id> | clarify <id> | approve <id> [feedback] | try <id> [s<n>] | report [since]."
 argument-hint: "start | status | stop | dispatch <ticket-id> | clarify <ticket-id> | approve <ticket-id> [feedback] | try <ticket-id> [s<n>] | report [since]"
-allowed-tools: [Bash, Read, Write, Edit, Glob, ListAgents, SendMessage, CronCreate, CronList, CronDelete, mcp__plugin_linear_linear__list_teams, mcp__plugin_linear_linear__list_issue_statuses, mcp__plugin_linear_linear__get_issue, mcp__plugin_linear_linear__list_comments, mcp__plugin_linear_linear__save_issue, mcp__plugin_linear_linear__save_comment, mcp__plugin_linear_linear__list_issues, mcp__plugin_linear_linear__list_cycles]
+allowed-tools: [Bash, Read, Write, Edit, Glob, ListAgents, SendMessage, CronCreate, CronList, CronDelete, mcp__plugin_linear_linear__RetrieveEntities, mcp__plugin_linear_linear__ListIssues, mcp__plugin_linear_linear__UpdateIssue, mcp__plugin_linear_linear__CreateIssue, mcp__plugin_linear_linear__PostComment, mcp__plugin_linear_linear__EditComment, mcp__plugin_linear_linear__ListTeams, mcp__plugin_linear_linear__ListCycles, mcp__plugin_linear_linear__GetCurrentUser]
 ---
 
 # Agent Workflow — control plane
@@ -43,12 +43,12 @@ Subcommand = `$0`. Ticket id = `$1` when present.
 
 ### Onboarding questions (one group at a time)
 
-- **Group 1 — Linear**: team key (list teams with `list_teams` and offer them); confirm state names with `list_issue_statuses`; label to use while waiting for clarifications. Tell the user that only issues assigned to them are ever polled. The watcher needs Linear access: a personal API key kept in 1Password. `linear_api_key_ref` says where (`op://<vault>/<item>/<field>`, default `op://Private/Linear API Key/credential`); the user creates the key and stores it there by running `linear login` in their own terminal. Never ask for or write a key or token itself.
+- **Group 1 — Linear**: team key (list teams with `ListTeams()` and offer them); confirm state names with `RetrieveEntities({ entities: [{ type: "Team", id: "<key or UUID>" }], selectByType: { Team: { issueStates: true } } })`; label to use while waiting for clarifications. Tell the user that only issues assigned to them are ever polled. The watcher needs Linear access: a personal API key kept in 1Password. `linear_api_key_ref` says where (`op://<vault>/<item>/<field>`, default `op://Private/Linear API Key/credential`); the user creates the key and stores it there by running `linear login` in their own terminal. Never ask for or write a key or token itself.
 - **Group 2 — Repos**: default checkout path, plus optional `project:` / `label:` → path rows. Paths use `~/src/<org>/<repo>`.
 - **Group 3 — Coordinators**: permission mode (`auto` recommended; `acceptEdits` if auto mode is not available), coordinator model (`sonnet` recommended), fast model for mechanical stages (`sonnet`), max parallel coordinators, watcher hours (default weekdays 8:00-19:59).
 - **Group 4 — Human gates**: plan approval (`human` recommended), and the coworkers to request once a PR is validated when CODEOWNERS names nobody. Explain the flow in two lines: you validate a draft PR by marking it Ready for review, which requests the coworker; auto-merge only after the coworker approves.
 
-Write the answers into `config.local.yaml` with the template's keys, order and comments (copy `config.example.yaml` and edit it), cache `team_id` from `list_teams`, then run `config.nu check`.
+Write the answers into `config.local.yaml` with the template's keys, order and comments (copy `config.example.yaml` and edit it), cache `team_id` from `ListTeams`, then run `config.nu check`.
 
 ---
 
@@ -71,7 +71,7 @@ Then:
 - `nu ~/.claude/skills/linear-poll/scripts/sessions.nu` → coordinators (name, state, status, waitingFor). A `waitingFor` of `permission prompt` means the user must `claude attach <ticket>` to answer it.
 - Watcher: `~/.claude/agent-workflow/watch.pid` names a live process (`ps -p <pid>`) and `lastRun` in `watch-state.json` is recent (within a few intervals during watch hours). Cron mode: `CronList` shows the `/linear-poll` task. Not running → say so first and offer `/agent-workflow start`. Mention `tell:` lines from `watch.log` of the last day that the user may have missed.
 - `nu ~/.claude/skills/linear-poll/scripts/pr-sweep.nu <repo>` per configured repo → open PRs by ticket with `ci` / `review` / `draft` / `autoMerge` columns.
-- `list_issues` with `assignee: "me"` and `label: <needs_spec_label>`, then `label: <needs_plan_label>` → tickets waiting on the human.
+- `ListIssues({ view: { type: "All" }, filter: { assignee: { $is: "current" }, labels: { $any: ["<needs_spec_label>"] } } })`, then with `<needs_plan_label>` → tickets waiting on the human.
 - For each coordinator: the first lines of `~/.claude/agent-workflow/state/<ticket>.md` (phase and slice table), if present.
 
 ---
@@ -87,7 +87,7 @@ Then:
 
 Manual dispatch, ignoring cycle and state filters.
 
-1. `get_issue` → title, `gitBranchName`, project, labels, state.
+1. `RetrieveEntities({ entities: [{ type: "Issue", id: "<ticket-id>" }], selectByType: { Issue: { title: true, gitBranchName: true, project: true, labels: true, status: true } } })`.
 2. Resolve the repo from the config table (project, then label, then default).
 3. If `sessions.nu <ticket>` already lists a session: if its `pid` is set, tell the user it is running (`claude attach <ticket>`); otherwise run `nu .../resume.nu <ticket> "/ticket-workflow <ticket> <dispatcher_name>"` and report.
 4. Otherwise run:
@@ -103,10 +103,10 @@ Manual dispatch, ignoring cycle and state filters.
 
 Use when the user has answered clarification questions for a ticket here in this session (typed free text, or "/agent-workflow clarify ENG-123" after a discussion).
 
-1. `get_issue` + `list_comments`. Find the latest comment starting with the `comment_marker` and containing `Clarifications needed`; those are the questions.
+1. Fetch the issue and comments with `RetrieveEntities({ entities: [{ type: "Issue", id: "<ticket-id>" }], selectByType: { Issue: { description: true, labels: true, comments: { limit: 100, select: { body: true, createdAt: true, updatedAt: true, author: true } } } } })` (keep the returned UUID `id`; `body: true` avoids truncation). Find the latest comment starting with the `comment_marker` and containing `Clarifications needed`; those are the questions.
 2. Compose the **spec** from the questions, the coordinator's proposed defaults, and the user's answers. Keep the structure the questions used (Goal / In scope / Out of scope / Acceptance criteria / Rollout / Data-compat / Assumptions / Verification). Show it to the user in one block and ask for a one-word confirmation only if an answer was ambiguous; otherwise proceed.
-3. Write it into the issue **description** with `save_issue` using `patch`: if a `## Spec` heading exists, `replace_range` from `## Spec` to the next `## ` heading (or `append` when it is last); otherwise `append` `\n\n## Spec\n...`. Specs live in the task, not in comments.
-4. Post a short comment: `<comment_marker> · <ticket> · spec updated by <user>`; remove `needs_spec_label` with `removeLabels`.
+3. Write it into the issue **description** and remove `needs_spec_label` with `UpdateIssue({ issue: { id: "<UUID>" }, description, labels: [{ type: "remove", labels: [{ name: "<needs_spec_label>" }] }] })` (use the UUID from `RetrieveEntities`): pass either the full updated Markdown `description` (replacing any existing `## Spec` section or appending `\n\n## Spec\n...`) or a `[{ type: "patch", value }]` diff operation. Specs live in the task, not in comments.
+4. Post a short comment with `PostComment({ target: { type: "Issue", id: "<UUID>" }, body: "<comment_marker> · <ticket> · spec updated by <user>" })`.
 5. Notify the coordinator: run `nu .../resume.nu <ticket> "Spec updated on <ticket>: re-run the spec gate and continue /ticket-workflow"`. If it prints `running <id> <name>`, send the same text with `SendMessage` to `<name>`. If it prints `none`, dispatch it (see `dispatch`).
 
 ---
@@ -115,8 +115,8 @@ Use when the user has answered clarification questions for a ticket here in this
 
 Use when the user approves or comments on a plan here ("approve ENG-123", "ENG-123 plan: merge slices 2 and 3").
 
-1. `get_issue` + `list_comments`; find the latest comment starting with `comment_marker` and containing `Plan for approval`. None → say there is no plan waiting.
-2. Post the user's reply as a comment: `approve` when they approved, else their feedback verbatim. Don't use the `comment_marker` prefix: this is the human's answer, not the workflow's.
+1. Fetch the issue and comments with `RetrieveEntities({ entities: [{ type: "Issue", id: "<ticket-id>" }], selectByType: { Issue: { comments: { limit: 100, select: { body: true, createdAt: true, updatedAt: true, author: true } } } } })` (keep the returned UUID `id`); find the latest comment starting with `comment_marker` and containing `Plan for approval`. None → say there is no plan waiting.
+2. Post the user's reply with `PostComment({ target: { type: "Issue", id: "<UUID>" }, body })` (use the UUID from `RetrieveEntities`): `approve` when they approved, else their feedback verbatim. Don't use the `comment_marker` prefix: this is the human's answer, not the workflow's.
 3. Wake the coordinator: `nu .../resume.nu <ticket> "Reply on the plan for <ticket>: approve or revise, and continue /ticket-workflow"`. `running <id> <name>` → `SendMessage` the same text to `<name>`; `none` → dispatch it.
 
 ---

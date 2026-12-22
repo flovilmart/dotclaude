@@ -24,7 +24,7 @@ drop the other headings when the template allows it.
 
 ## Validation note (Linear comment on the sub-issue)
 
-Posted with `save_comment` on the sub-issue when the draft is opened, prefixed with the workflow
+Posted with `PostComment({ target: { type: "Issue", id: "<sub-issue UUID>" }, body })` on the sub-issue when the draft is opened (use the UUID from `CreateIssue`/`RetrieveEntities`), prefixed with the workflow
 marker. After a fix round, post a new note listing only what changed.
 
 - Every claim links to evidence: `path:line` for tests, artifact paths or response excerpts for smoke.

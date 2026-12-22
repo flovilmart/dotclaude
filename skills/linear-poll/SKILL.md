@@ -2,7 +2,7 @@
 name: linear-poll
 description: "Handles the agent-workflow watcher's events in the dispatcher session: relays messages to running coordinators, runs the early spec gate, tells the human what needs them. The watcher (scripts/watch.nu) polls Linear and GitHub, decides and dispatches without the model. Use when a notification from the agent-workflow watcher arrives, on a `/linear-poll` cron tick, or to run one watcher cycle by hand."
 argument-hint: "[--dry-run]"
-allowed-tools: [Bash, Read, Agent, SendMessage, Monitor, mcp__plugin_linear_linear__get_issue, mcp__plugin_linear_linear__list_comments, mcp__plugin_linear_linear__save_issue, mcp__plugin_linear_linear__save_comment]
+allowed-tools: [Bash, Read, Agent, SendMessage, Monitor, mcp__plugin_linear_linear__RetrieveEntities, mcp__plugin_linear_linear__UpdateIssue, mcp__plugin_linear_linear__PostComment]
 ---
 
 # Linear poll: watcher events
@@ -43,10 +43,13 @@ and the watcher; `events.log` and `watch.log` rotate by size under a `<gen> <byt
 - `spec-gate <ticket> <repo>` → early spec gate for a next-cycle ticket. Delegate **spec-challenger** in the
   background with a brief: TASK: spec gate for <ticket>; GOAL: find out before the cycle starts whether
   this is buildable; GUARDRAILS: read-only, worktree = <repo> (the main checkout); DONE WHEN: SPEC VERDICT
-  report. Pass the issue (`get_issue`, `list_comments`). On its report: `NEEDS_CLARIFICATION` → post the
-  questions as `<comment_marker> · <ticket> · Clarifications needed` (numbered, each with why it matters
-  and a proposed default) and add `needs_spec_label`, exactly as a coordinator would; `READY` → append the
-  draft as `## Spec` to the description. The coordinator that later picks the ticket up re-runs the gate.
+  report. Fetch the issue and comments with `RetrieveEntities({ entities: [{ type: "Issue", id: "<ticket>" }], selectByType: { Issue: { identifier: true, title: true, description: true, labels: true, attachments: true, comments: { limit: 100, select: { body: true, createdAt: true, updatedAt: true, author: true } } } } })` (keep the returned UUID `id`).
+  On its report (using the UUID from `RetrieveEntities`): `NEEDS_CLARIFICATION` → post the questions with
+  `PostComment({ target: { type: "Issue", id: "<UUID>" }, body })` as `<comment_marker> · <ticket> · Clarifications needed`
+  (numbered, each with why it matters and a proposed default) and add `needs_spec_label` with
+  `UpdateIssue({ issue: { id: "<UUID>" }, labels: [{ type: "add", labels: [{ name: "<needs_spec_label>" }] }] })`;
+  `READY` → append the draft as `## Spec` to the description with `UpdateIssue({ issue: { id: "<UUID>" }, description })`.
+  The coordinator that later picks the ticket up re-runs the gate.
 - `tell: <message>` → tell the user in one line (a tmux trust dialog to accept, a stalled ticket, a
   failing watcher, another watcher already running).
 - `info: <message>` → one line to the user (dispatched, restarted, redispatched); no action.

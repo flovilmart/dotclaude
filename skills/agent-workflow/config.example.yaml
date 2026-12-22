@@ -9,7 +9,7 @@
 # ── Linear ──────────────────────────────────────────────────────────────────
 # Only issues assigned to the connected Linear user are ever polled (never the whole team).
 team_key: DEMO
-team_id: 00000000-0000-0000-0000-000000000000   # from list_teams; cached so polls skip the lookup
+team_id: 00000000-0000-0000-0000-000000000000   # from ListTeams; cached so polls skip the lookup
 todo_state: Todo                                # state name whose issues get picked up
 in_progress_state: In Progress                  # set on claim
 review_state: In Review                         # set when the stack is ready

@@ -70,5 +70,5 @@ Humans merge, or GitHub auto-merge merges for them once the repo's branch protec
 ## Always
 
 - Push and submit after every verified slice; do not batch the whole stack at the end. Early drafts give reviewers the shape of the change.
-- Record `branch → PR URL` for each slice in the ticket state file and attach the PR links to the Linear issue (`save_issue` with `links`), one per PR.
+- Record `branch → PR URL` for each slice in the ticket state file and attach the PR links to the Linear issue with `UpdateIssue({ issue: { id: "<UUID>" }, links: [{ url, title }] })` (use the UUID from `RetrieveEntities`), one per PR.
 - Before telling the owner the ticket is shipped, run `sync`/`view` and confirm every PR's base is correct.
